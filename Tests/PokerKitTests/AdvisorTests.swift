@@ -67,6 +67,19 @@ func hand(_ hole: String, players: Int = 6, button: Int = 0, stack: Int = 100_00
 }
 
 @Suite struct AdvisorTests {
+    @Test func verdictsScaleWithThePot() {
+        func verdict(losing cents: Double, pot: Int, frequency: Double = 0) -> Verdict {
+            let node = NodeStrategy(seat: 0, moves: [], frequency: [], ev: [])
+            let options = [Advice.Option(move: .fold, frequency: frequency, ev: 1_000 - cents), .init(move: .call, frequency: 1 - frequency, ev: 1_000)]
+            return Advice(options: options, equity: 0, price: nil, pot: pot, bigBlind: 100, reasons: [], node: node, ranges: [], isEstimate: false, isFinal: true)
+                .verdict(.fold)
+        }
+        // Before the flop the pot is small, so the scale is five big blinds: 5, 15 and 40 cents at $1.
+        #expect([4, 10, 30, 60].map { verdict(losing: $0, pot: 150) } == [.good, .inaccuracy, .mistake, .blunder])
+        #expect([40, 100, 300, 900].map { verdict(losing: $0, pot: 5_000) } == [.good, .inaccuracy, .mistake, .blunder])
+        #expect(verdict(losing: 300, pot: 5_000, frequency: 0.2) == .good)
+    }
+
     @Test func answersOnlyOnTheHeroTurn() async throws {
         let advisor = Advisor(effort: .quick)
         for await _ in advisor.advice(for: try hand("As Ah", button: 1)) { Issue.record("seat 0 is not first to act here") }

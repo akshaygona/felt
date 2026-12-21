@@ -17,6 +17,7 @@ public struct Advice: Sendable {
     public let price: Double?
     /// Cents in the middle when the hero acts.
     public let pot: Int
+    public let bigBlind: Int
     /// Short facts behind the answer, most useful first.
     public let reasons: [String]
     /// What the hero should do with every hand here, not only this one.
@@ -36,10 +37,13 @@ public struct Advice: Sendable {
         options.first { $0.move == move }.map { max(0, best.ev - $0.ev) } ?? 0
     }
 
+    /// Losses are measured against the pot, but never against less than five big blinds: before the flop the pot is
+    /// so small that a trivial slip would look like a disaster. A move perfect play picks one time in ten is right.
     public func verdict(_ move: Move) -> Verdict {
         if move == best.move { return .best }
-        let share = loss(move) / Double(max(pot, 1))
-        return share < 0.01 ? .good : share < 0.03 ? .inaccuracy : share < 0.1 ? .mistake : .blunder
+        let share = loss(move) / Double(max(pot, 5 * bigBlind))
+        if share < 0.01 || options.contains(where: { $0.move == move && $0.frequency >= 0.1 }) { return .good }
+        return share < 0.03 ? .inaccuracy : share < 0.08 ? .mistake : .blunder
     }
 }
 
@@ -233,7 +237,7 @@ public actor Advisor {
         if let runnerUp, runnerUp.frequency > 0.2 {
             reasons.append("It is close: perfect play mixes this with \(state.describe(runnerUp.move).lowercasedFirst) \(percent(runnerUp.frequency)) of the time.")
         }
-        return Advice(options: options, equity: share, price: price, pot: state.pot, reasons: reasons, node: node, ranges: ranges,
+        return Advice(options: options, equity: share, price: price, pot: state.pot, bigBlind: state.bigBlind, reasons: reasons, node: node, ranges: ranges,
                       isEstimate: solution.isEstimate, isFinal: isFinal)
     }
 
