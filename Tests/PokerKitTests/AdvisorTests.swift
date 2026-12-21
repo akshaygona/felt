@@ -76,7 +76,7 @@ func hand(_ hole: String, players: Int = 6, button: Int = 0, stack: Int = 100_00
         #expect(advice.isFinal)
         #expect(abs(advice.options.reduce(0) { $0 + $1.frequency } - 1) < 0.001)
         #expect(advice.options.first?.move == .fold && advice.price == 0.4)
-        #expect(advice.loss(advice.options.max { $0.ev < $1.ev }!.move) == 0)
+        #expect(advice.loss(advice.best.move) == 0)
         #expect(advice.verdict(advice.best.move) == .best)
         #expect(!advice.reasons.isEmpty)
     }

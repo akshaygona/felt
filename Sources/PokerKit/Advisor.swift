@@ -30,10 +30,10 @@ public struct Advice: Sendable {
 
     public var best: Option { options.max { $0.frequency < $1.frequency }! }
 
-    /// Cents given up by choosing `move` instead of the best one.
+    /// Cents given up by choosing `move` instead of the best one. Never negative: moves that perfect play mixes are
+    /// worth the same, apart from solver noise.
     public func loss(_ move: Move) -> Double {
-        let top = options.map(\.ev).max()!
-        return options.first { $0.move == move }.map { max(0, top - $0.ev) } ?? 0
+        options.first { $0.move == move }.map { max(0, best.ev - $0.ev) } ?? 0
     }
 
     public func verdict(_ move: Move) -> Verdict {
