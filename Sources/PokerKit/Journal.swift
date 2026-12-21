@@ -142,6 +142,13 @@ public struct Answer: Codable, Hashable, Sendable {
     }
 }
 
+extension Collection where Element == Answer {
+    /// Share of right answers, 0 to 1.
+    public var accuracy: Double { isEmpty ? 0 : Double(count(where: \.correct)) / Double(count) }
+    /// Big blinds given up per decision, on average.
+    public var averageLoss: Double { isEmpty ? 0 : reduce(0) { $0 + $1.loss } / Double(count) }
+}
+
 extension Int {
     /// Cents as money: "$12", "$12.50", "-$3".
     public var money: String {
