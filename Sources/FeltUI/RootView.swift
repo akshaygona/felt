@@ -1,0 +1,23 @@
+import SwiftUI
+
+public struct RootView: View {
+    @State private var store: Store
+
+    public init(store: Store? = nil) { _store = State(initialValue: store ?? Store()) }
+
+    public var body: some View {
+        TabView {
+            PlayScreen().tabItem { Label("Play", systemImage: "suit.spade.fill") }
+            PracticeScreen().tabItem { Label("Practice", systemImage: "target") }
+            JourneyScreen().tabItem { Label("Journey", systemImage: "chart.line.uptrend.xyaxis") }
+        }
+        .environment(store)
+        .tint(.brass)
+        .preferredColorScheme(.dark)
+        .alert("Saving problem", isPresented: Binding(get: { store.problem != nil }, set: { if !$0 { store.problem = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(store.problem ?? "")
+        }
+    }
+}
