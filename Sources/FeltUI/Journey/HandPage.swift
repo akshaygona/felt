@@ -18,6 +18,8 @@ struct HandPage: View {
         let story = hand.story(), ending = hand.ending()
         let last = hand.events.count + (ending.isEmpty ? 0 : 1)
         let isOver = step > hand.events.count
+        let lines = story + ending
+        let current = isOver ? lines.count - 1 : step
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
@@ -37,19 +39,19 @@ struct HandPage: View {
                     decisions { show($0, scroll) }
                     VStack(alignment: .leading, spacing: 0) {
                         Text("What happened").heading().padding(.bottom, 8)
-                        ForEach(Array((story + ending).enumerated()), id: \.offset) { i, line in
+                        ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
                             let isRound = i <= hand.events.count && hand.isDeal(i)
                             Button { show(min(i, last), scroll) } label: {
                                 Text(line).font(isRound ? .headline : .body)
                                     .foregroundStyle(isRound || line.hasPrefix("You ") || i > hand.events.count ? Color.ink : .dim)
                                     .padding(.horizontal, 12).padding(.vertical, 9)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(min(i, last) == step ? Color.raised : .clear, in: .rect(cornerRadius: 10))
+                                    .background(i == current ? Color.raised : .clear, in: .rect(cornerRadius: 10))
                                     .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
                             .accessibilityHint("Shows this moment on the table")
-                            .accessibilityAddTraits(min(i, last) == step ? .isSelected : [])
+                            .accessibilityAddTraits(i == current ? .isSelected : [])
                         }
                     }
                 }

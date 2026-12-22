@@ -91,7 +91,7 @@ private struct MoneyPart: View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 2) {
                 BigResult(cents: point?.total ?? (touched == 0 ? 0 : totals.net))
-                Text(point.map { "\($0.session.start.day), \($0.session.title): \($0.session.net!.signedMoney)" }
+                Text(point.map { "\($0.session.net!.signedMoney) on \($0.session.start.day), \($0.session.title)" }
                     ?? (line.isEmpty ? period.none("finished sessions") : totals.count.counted("session")))
                     .font(.subheadline).foregroundStyle(Color.dim).lineLimit(1)
             }
@@ -119,6 +119,7 @@ private struct MoneyPart: View {
 /// Dollars per hour at each stake, smallest stake first.
 private struct StakesChart: View {
     let rows: [(stakes: String, totals: Totals)]
+    @ScaledMetric(relativeTo: .subheadline) private var rowHeight = 46
 
     var body: some View {
         let rates = rows.map { $0.totals.perHour! }
@@ -149,7 +150,7 @@ private struct StakesChart: View {
                 }
             }
         }
-        .frame(height: CGFloat(rows.count) * 46)
+        .frame(height: CGFloat(rows.count) * rowHeight)
     }
 
     private func hours(_ row: Int) -> String { Int(rows[row].totals.hours.rounded()).counted("hour") }
@@ -292,8 +293,8 @@ extension Snapshots {
             shot("session-typed") { NavigationStack { SessionPage(id: Samples.typed.id) } },
             shot("add") { SessionForm(after: Samples.typed) },
             shot("edit") { SessionForm(session: Samples.typed) },
-            shot("hand", wait: 3) { HandPage(hand: Samples.hand, number: 23, step: 9) },
-            shot("hand-small", wait: 3, size: small) { HandPage(hand: Samples.hand, number: 23, step: 9) },
+            shot("hand", wait: 3) { HandPage(hand: Samples.hand, number: 23, step: 10) },
+            shot("hand-small", wait: 3, size: small) { HandPage(hand: Samples.hand, number: 23, step: 10) },
             shot("hand-whole", wait: 3, size: CGSize(width: 393, height: 1900)) { HandPage(hand: Samples.hand, number: 23, step: 18, open: 13) },
             shot("hand-nine", wait: 3) { HandPage(hand: Samples.nine, number: 7, step: 12) },
         ]
