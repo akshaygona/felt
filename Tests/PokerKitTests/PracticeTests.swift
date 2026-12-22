@@ -208,6 +208,21 @@ private func deal(_ seed: UInt64, players: Int = 6, depth: Int = 100, focus: Foc
         #expect(chart.range.share < 0.3)
     }
 
+    /// Short stacks at a full table: the solver may leave nothing but a fold.
+    @Test func aSpotWithOneMoveIsNeverAskedAndCanStillBeRead() async throws {
+        let onlyFold: StrategySource = { hand in
+            guard let node = await Toy.solve(hand), hand.state.toMatch > hand.state.bigBlind else { return await Toy.solve(hand) }
+            let ones = [Float](repeating: 1, count: Combo.count), zeros = [Float](repeating: 0, count: Combo.count)
+            return NodeStrategy(seat: node.seat, moves: [.fold], frequency: [ones], ev: [zeros])
+        }
+        let situation = try #require(Situation.all(players: 6).first { $0.topic == "BB vs BTN open" })
+        let chart = try #require(await situation.chart(at: PracticeTable(), strategy: onlyFold))
+        #expect(chart.why(HandClass("AA")!) == "There is only one move here.")
+        let asked = await Situation.next(from: [situation], at: PracticeTable(), memory: Memory([]), seed: 1, strategy: onlyFold)
+        let normal = await Situation.next(from: [situation], at: PracticeTable(), memory: Memory([]), seed: 1, strategy: Toy.solve)
+        #expect(asked == nil && normal != nil)
+    }
+
     @Test func whyNamesTheBorder() async throws {
         let open = try await chart("Open from CO")
         let kings = HandClass.all.filter { $0.isSuited && $0.high == .king }.sorted { $0.low > $1.low }

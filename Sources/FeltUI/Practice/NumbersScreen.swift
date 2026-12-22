@@ -84,6 +84,7 @@ struct NumbersScreen: View {
                     Button { drill.choose(i, from: kinds, store: store, flows: !hasVoiceOver) } label: { Text(question.choices[i]).figure(columns == 1 ? .headline : .title2) }
                         .buttonStyle(BigButton(color: color(i, question), ink: drill.picked == nil || i == question.answer || i == drill.picked ? .white : .dim))
                         .accessibilityAddTraits(drill.picked != nil && i == question.answer ? .isSelected : [])
+                        .accessibilityIdentifier("choice \(i)")
                 }
             }
             if let picked = drill.picked, picked != question.answer || hasVoiceOver {

@@ -141,6 +141,7 @@ public struct RangeChart: Sendable {
         for (move, ev) in zip(node.moves, ev(square)) { values[Area(move).rawValue] = max(values[Area(move).rawValue], ev) }
         let others = [Area.call, .raise].filter { $0 != area }.sorted { values[$0.rawValue] > values[$1.rawValue] }
         let idea = area == .fold ? others[0] : area, value = values[idea.rawValue]
+        guard value.isFinite else { return "There is only one move here." }
         // For an open the question is whether to play at all. Everywhere else it is also how.
         let isOpen = area == .raise && hand.topic.hasPrefix("Open from")
         if area != .fold, !isOpen, let other = others.first, values[other.rawValue] > 0 {

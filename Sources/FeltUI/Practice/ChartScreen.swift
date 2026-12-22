@@ -138,6 +138,7 @@ struct TableMenus: View {
 struct ChartsScreen: View {
     @State private var situation = Situation.all(players: 6)[0]
     @State private var chart: RangeChart?
+    @State private var isMissing = false
     @State private var square: HandClass?
     private var settings = PracticeSettings()
 
@@ -158,7 +159,7 @@ struct ChartsScreen: View {
                     ChartPanel(chart: chart, square: $square).padding(.top, 4)
                     if let square { Reasons(lines: [chart.why(square)]) }
                 } else {
-                    Waiting(text: "Working out this table.").frame(height: 340)
+                    Waiting(text: "Working out this table.", isMissing: isMissing).frame(height: 340)
                 }
             }
             .padding(.horizontal, 16).padding(.bottom, 16)
@@ -167,7 +168,7 @@ struct ChartsScreen: View {
         .onChange(of: settings.players) { situation = $1.situation(like: situation) }
         .task(id: Request(table: settings.table, situation: situation)) {
             let next = await situation.chart(at: settings.table, strategy: Coach.strategy)
-            if !Task.isCancelled { chart = next }
+            if !Task.isCancelled { (chart, isMissing) = (next, next == nil) }
         }
     }
 }

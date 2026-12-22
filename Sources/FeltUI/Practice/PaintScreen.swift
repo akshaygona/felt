@@ -6,6 +6,7 @@ import SwiftUI
     var situation: Situation { didSet { if situation != oldValue { again(); chart = nil } } }
     var brush = Area.raise
     private(set) var chart: RangeChart?
+    private(set) var isMissing = false
     private(set) var painted: [HandClass: Area] = [:]
     /// Set once the painting has been checked.
     private(set) var marks: Marks?
@@ -15,7 +16,7 @@ import SwiftUI
     func load(at table: PracticeTable) async {
         let situation = situation
         let next = await situation.chart(at: table, strategy: Coach.strategy)
-        if !Task.isCancelled, situation == self.situation { chart = next }
+        if !Task.isCancelled, situation == self.situation { (chart, isMissing) = (next, next == nil) }
     }
 
     func paint(_ square: HandClass) {
@@ -76,9 +77,10 @@ struct PaintScreen: View {
                 grid(chart).layoutPriority(1)
                 if let marks = drill.marks { marked(marks) } else { tools(chart) }
             } else {
-                Waiting(text: "Working out this table.")
+                Waiting(text: "Working out this table.", isMissing: drill.isMissing)
             }
         }
+        .onChange(of: settings.table) { drill.again() }  // marks belong to the old table
         .padding(.horizontal, 16).padding(.bottom, 12)
         .drill("Paint the range")
         .sheet(isPresented: $showsPicker) {
@@ -139,10 +141,14 @@ struct PaintScreen: View {
                 Text(marks.score, format: .percent.precision(.fractionLength(0))).figure(.largeTitle).foregroundStyle(marks.hasPassed ? Color.good : .brass)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(marks.hasPassed ? "You know this range" : "90% is a pass").font(.system(.headline, design: .rounded))
-                    HStack(spacing: 12) {
+                    let faults = Group {
                         fault(marks.missed.count, "missed", "square")
                         fault(marks.extra.count, "too many", "xmark")
                         fault(marks.swapped.count, "mixed up", "square.lefthalf.filled")
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) { faults }
+                        VStack(alignment: .leading, spacing: 2) { faults }
                     }
                     .font(.subheadline).foregroundStyle(Color.dim)
                 }

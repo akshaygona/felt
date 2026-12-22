@@ -28,9 +28,10 @@ extension NodeStrategy {
     /// How much this decision teaches with combo `c`. It peaks where the second-best idea is a small mistake, and is
     /// close to nothing where the answer is obvious or either choice is fine. `scale` is the one verdicts use.
     func interest(_ c: Int, scale: Double) -> Double {
+        guard moves.count > 1 else { return 0 }
         let sorted = values(c).sorted(by: >)
         let gap = Double(sorted[0] - sorted[1]) / scale / 0.03
-        return 0.02 + (gap.isFinite ? gap * exp(1 - gap) : 0)
+        return 0.002 + (gap.isFinite ? pow(gap * exp(1 - gap), 4) : 0)
     }
 }
 
@@ -110,6 +111,7 @@ struct Line: Sendable {
     }
 
     /// Two cards for the player to act, out of those this line allows. The more there is to learn, the more likely.
+    /// Nil when there is nothing to choose here.
     func cards(at node: NodeStrategy, memory: Memory, using random: inout SplitMix) -> Combo? {
         let state = hand.state
         let scale = Double(max(state.pot, 5 * state.bigBlind))
@@ -121,7 +123,7 @@ struct Line: Sendable {
             let worth = state.street == .preflop ? memory.weight(question + square.description) / Double(square.combos.count) : 1
             for c in square.combos where range[c] > 0 { weights[c] = Double(range[c]) * worth * node.interest(c, scale: scale) }
         }
-        return (weights.pick(using: &random) ?? range.map(Double.init).pick(using: &random)).map { Combo.all[$0] }
+        return weights.pick(using: &random).map { Combo.all[$0] }
     }
 
     /// Cards for these seats, out of what each of them can hold. Nil when that is impossible.

@@ -1,15 +1,23 @@
 import PokerKit
 import SwiftUI
 
-/// The one solver behind every drill. Charts, quizzes, painting and hands all ask it, so they can never disagree.
+/// The one source behind every drill. Charts, quizzes, painting and hands all ask it, so they can never disagree.
 enum Coach {
-    private static let advisor = Advisor(effort: .quick) { $0.bb }
-    static let strategy: StrategySource = { await advisor.strategy(for: $0) }
+    private static let planned = Advisor(effort: .quick) { $0.bb }
+    private static let limped = Advisor(effort: .quick) { $0.bb }
+    static let strategy: StrategySource = { await advisor(for: $0).strategy(for: $0) }
+
+    /// The solver plans no limps, except from the small blind, so it solves the table again when somebody limps.
+    /// Kept apart, or that answer would take the place of the one the charts are read from.
+    private static func advisor(for hand: Hand) -> Advisor {
+        let folds = hand.events.prefix { $0 == .move(.fold) }.count
+        return hand.events.dropFirst(folds).first == .move(.call) && folds < hand.seats.count - 2 ? limped : planned
+    }
 
     /// The finished advice for the hero's decision. Nil when the work was cancelled.
     static func advice(for hand: Hand) async -> Advice? {
         var last: Advice?
-        for await advice in advisor.advice(for: hand) { last = advice }
+        for await advice in advisor(for: hand).advice(for: hand) { last = advice }
         return last?.isFinal == true ? last : nil
     }
 }
@@ -177,11 +185,13 @@ struct TopicChip: View {
 
 struct Waiting: View {
     let text: String
+    /// Some spots do not exist at some tables: short stacks go all-in where deep ones raise.
+    var isMissing = false
 
     var body: some View {
         VStack(spacing: 14) {
-            ProgressView()
-            Text(text).font(.subheadline).foregroundStyle(Color.dim).multilineTextAlignment(.center)
+            if !isMissing { ProgressView() }
+            Text(isMissing ? "This spot does not come up with these seats and stacks." : text).font(.subheadline).foregroundStyle(Color.dim).multilineTextAlignment(.center)
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

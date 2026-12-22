@@ -84,12 +84,16 @@ import Testing
     }
 
     @Test func aQuizNeverContradictsItsChart() async throws {
-        let situations = Situation.all(players: 6).filter { $0.kind == .open || $0.kind == .versusOpen }, drill = PreflopDrill(seed: 9)
+        let table = PracticeTable(), all = Situation.all(players: 6), situations = all.filter { $0.kind == .open || $0.kind == .versusOpen }
+        var charts: [String: RangeChart] = [:]
+        for situation in situations { charts[situation.topic] = await situation.chart(at: table, strategy: Coach.strategy) }
+        // The solver never plans this limp, so it is solved apart. That must not change what the others say.
+        let limp = try #require(all.first { $0.kind == .limpers })
+        _ = try #require(await limp.chart(at: table, strategy: Coach.strategy))
+        let drill = PreflopDrill(seed: 9)
         await drill.start(PreflopDrill.Setup(situations: situations), store: store)
         for _ in 0..<12 {
-            let question = try #require(drill.question)
-            let situation = try #require(situations.first { $0.topic == question.hand.topic }, "\(question.hand.topic)")
-            let chart = try #require(await situation.chart(at: PracticeTable(), strategy: Coach.strategy))
+            let question = try #require(drill.question), chart = try #require(charts[question.hand.topic], "\(question.hand.topic)")
             let combo = Combo(question.hand.heroCards[0], question.hand.heroCards[1]).index
             #expect(chart.node.moves == question.advice.node.moves)
             #expect(chart.node.frequency.map { $0[combo] } == question.advice.node.frequency.map { $0[combo] })
@@ -102,7 +106,8 @@ import Testing
         for situation in Situation.all(players: 6) {
             let chart = try #require(await situation.chart(at: PracticeTable(), strategy: Coach.strategy), "\(situation.topic)")
             for square in HandClass.all where chart.area(square) != nil {
-                #expect(chart.ev(square).allSatisfy(\.isFinite), "\(situation.topic) \(square) \(chart.ev(square))")
+                let ev = chart.ev(square), isFinite = ev.allSatisfy(\.isFinite)
+                #expect(isFinite, "\(situation.topic) \(square) \(ev)")
                 #expect(!chart.why(square).isEmpty)
             }
         }

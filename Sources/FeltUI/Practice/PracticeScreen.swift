@@ -145,7 +145,7 @@ private struct FormPanel: View {
             HStack {
                 Text(form.today == 1 ? "1 answer today" : "\(form.today) answers today").font(.system(.subheadline, design: .rounded, weight: .semibold))
                 Spacer()
-                if form.recent != nil { Text(form.before == nil ? "Last 200 decisions" : "Next to the 200 before").font(.footnote).foregroundStyle(Color.dim) }
+                if form.recent != nil { Text(form.before == nil ? "Last 200 decisions" : "Compared with the 200 before").font(.footnote).foregroundStyle(Color.dim) }
             }
         }
         .panel()
