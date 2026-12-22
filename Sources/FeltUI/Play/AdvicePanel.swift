@@ -47,6 +47,7 @@ struct AdvicePanel: View {
         }
         .buttonStyle(BigButton(color: advice.map { $0.color(of: $0.best.move) } ?? .raised))
         .accessibilityHint(advice == nil ? "" : "The best move. Tap to record it")
+        .accessibilityIdentifier(advice?.isFinal == true ? "answer" : "answer pending")
     }
 
     /// Fold, check or call, and "Other amount" never move, so a tap made before the answer arrives still lands.
