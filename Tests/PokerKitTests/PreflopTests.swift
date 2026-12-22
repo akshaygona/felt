@@ -140,6 +140,15 @@ private func folds(_ count: Int) -> [Move] { [Move](repeating: .fold, count: cou
         }
     }
 
+    /// In an early version an opener could not call re-raises that never came. A button that was called by the big blind then
+    /// seemed to open 30% of hands and not 43%, and the rest of the hand was judged against the wrong cards.
+    @Test(arguments: [(6, 0), (6, 3), (9, 0)]) func laterMovesDoNotChangeTheOpen(seats: Int, folded: Int) throws {
+        let opens = try [[], [.fold], [.fold, .call], [.call, .call], [.fold, .raise(to: 1100)], [.fold, .raise(to: 1100), .call]].map { later in
+            try Table(seats: seats, path: folds(folded) + [.raise(to: 250)] + later).percent(folds(folded), isRaise)
+        }
+        #expect(opens.max()! - opens.min()! < 1.5, "\(opens)")
+    }
+
     @Test func answersToAnOpen() throws {
         let table = Table(seats: 6)
         for opener in 0..<4 {

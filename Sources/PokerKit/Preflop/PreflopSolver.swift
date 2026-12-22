@@ -12,9 +12,13 @@ enum PreflopSolver {
         return RoundSolution(isEstimate: spot.start.alive.count > 2) { training.node($0) }
     }
 
-    /// The first hundred rounds swing a lot, and after about 250 the charts stand still, so that is what practice gets.
-    /// Full tables have big trees: there an answer in time is worth more than the last bit of precision.
-    static func rounds(nodes: Int, _ effort: Effort) -> Int { max(30, min(effort == .quick ? 250 : 400, 1_250_000 / max(1, nodes))) }
+    /// The first two hundred rounds swing a lot, above all with many players and limpers, and after 400 the answers stand
+    /// still. Practice stays on the usual lines, which settle sooner. Lines that hardly ever happen take longest, so small
+    /// trees get more rounds, because there they cost next to nothing.
+    static func rounds(nodes: Int, _ effort: Effort) -> Int {
+        let nodes = max(1, nodes), usual = effort == .quick ? 250 : 400
+        return min(max(usual, min(2_000, 400_000 / nodes)), max(30, 8_000_000 / nodes))
+    }
 }
 
 extension Training {

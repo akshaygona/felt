@@ -10,6 +10,7 @@ func measurePace(tap: Double) async throws {
         ("Big blind against a button raise", "9s 8s", 6, 4, "f,f,f,r250,f,c,Ts 7h 2s,k,r400,c,Kd,k,k,3c,r600,c"),
         ("Three players see the flop", "Jh Jd", 6, 3, "r300,c,f,f,f,c,Tc 6d 3s,k,r600,c,c,2h,k,r1800,f,c,Qs,k,k"),
         ("Three-bet pot out of position", "Qs Qh", 6, 5, "f,f,f,r250,r1150,f,c,Jc 8d 4s,r800,c,2c,r2200,c,9h,k,k"),
+        ("Nine players, three limpers", "As Qs", 9, 0, "c,f,c,f,f,c,r700,f,f,c,f,c,Qd 8c 4h,k,k,r1400,c,f,2s,k,r3500,f"),
         ("Heads-up", "Ad 5d", 2, 0, "r250,c,Qd 8d 3c,k,r350,c,5c,k,k,Kh,r700,c"),
     ]
     let clock = ContinuousClock()

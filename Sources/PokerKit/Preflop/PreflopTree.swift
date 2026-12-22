@@ -58,6 +58,8 @@ struct PreflopTree {
     private(set) var depth = 0
     private let path: [Move]
     private let seatCount: Int
+    /// The first player in really just called. Such a table has by far the most lines.
+    private let isLimped: Bool
 
     /// What happened so far on one line.
     private struct Line {
@@ -80,6 +82,7 @@ struct PreflopTree {
     init(_ spot: Spot) {
         path = spot.path
         seatCount = spot.start.seatCount
+        isLimped = path.first { $0 != .fold } == .call
         _ = grow(spot.start, Line(last: [Int32](repeating: -1, count: seatCount)))
     }
 
@@ -139,10 +142,10 @@ struct PreflopTree {
         // The seat that decides right now, and everyone who really put money in, has all its moves.
         let isReal = line.step == path.count || (planned != nil && planned != .fold)
         // Big pots that hardly ever happen would be most of the tree. All-in or fold is close enough there: with two raises
-        // in on a line that did not happen or with four players, and with three raises in with three.
+        // in with four players, and with three raises in with three. What really happened must not matter here: an opener who
+        // could not call a re-raise that never came would look as if he opened fewer hands.
         let crowd = state.alive.count { line.inside & 1 << $0 != 0 }
-        let isCrowded = crowd > 3 || (crowd > 2 && line.raises > 2)
-        let isRare = !isReal && line.raises > 1 && (line.step == nil || isCrowded)
+        let isRare = !isReal && line.raises > 1 && (crowd > 3 || (crowd > 2 && line.raises > 2))
 
         var moves: [Move] = []
         if state.toCall(seat) == 0 {
@@ -151,10 +154,11 @@ struct PreflopTree {
         } else {
             moves.append(.fold)
             // Every seat that may call multiplies the tree. So any seat can be the first to call an open and the last three
-            // before the big blind can follow a limper, but nobody new comes after that, except to end the betting.
+            // before the big blind can follow a limper, but nobody new comes after that, except to end the betting. After a
+            // real limp nobody new comes in on the lines that did not happen either.
             let isLate = (seat - state.button + 1 + seatCount) % seatCount < 3
             let isOpen = line.raises == 0 ? line.joined < 1 && isLate : line.raises == 1 && crowd == 1
-            let hasRoom = !isNew || (line.step != nil && isOpen) || endsBetting(state)
+            let hasRoom = !isNew || (isOpen && !(isLimped && line.step == nil)) || endsBetting(state)
             let mayCall = isFirstIn ? maySmallBlindLimp(state, seat) : isReal || (!isRare && hasRoom)
             // Who cannot raise has to be able to call, or aces would fold to an all-in.
             // shortcut: in a re-raised pot only the first new caller can, enough until somebody asks what the second should do.
