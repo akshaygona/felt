@@ -15,10 +15,10 @@ struct HandPage: View {
     @State private var advisor = Advisor()
 
     var body: some View {
-        let story = hand.story(), ending = hand.ending()
+        let log = hand.log(), ending = hand.ending()
         let last = hand.events.count + (ending.isEmpty ? 0 : 1)
         let isOver = step > hand.events.count
-        let lines = story + ending
+        let lines = log + ending
         let current = isOver ? lines.count - 1 : step
         ScrollViewReader { scroll in
             ScrollView {
@@ -29,7 +29,7 @@ struct HandPage: View {
                             .frame(height: hand.seats.count > 6 ? 430 : 360)
                             .id("table")
                         VStack(spacing: 4) {
-                            Text(isOver ? ending.last! : story[step]).font(.headline).multilineTextAlignment(.center)
+                            Text(isOver ? ending.last! : log[step]).font(.headline).multilineTextAlignment(.center)
                             if let grade = grades[step - 1] { VerdictLabel(grade: grade) }
                         }
                         .frame(maxWidth: .infinity, minHeight: 50)

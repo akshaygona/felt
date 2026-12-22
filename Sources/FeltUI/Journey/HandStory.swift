@@ -12,7 +12,7 @@ extension HandState {
 extension Hand {
     /// What happened in plain words: the blinds, then one line for each of `events`.
     /// `me` is the hero: "You" on screen, "I" in a text to share.
-    func story(me: String = "You") -> [String] {
+    func log(me: String = "You") -> [String] {
         var state = opening
         let small = seats.count == 2 ? button : (button + 1) % seats.count
         let blinds = [small, (small + 1) % seats.count].filter { state.bets[$0] > 0 }
@@ -70,7 +70,7 @@ extension Hand {
             lines.append("\(state.position(seat)) \(seats[seat].stack.money)" + (seat == hero ? " (me)" : ""))
         }
         if heroCards.count == 2 { lines += ["", "My cards: \(heroCards.spelled)"] }
-        for (i, line) in story(me: "I").enumerated() {
+        for (i, line) in log(me: "I").enumerated() {
             if isDeal(i) { lines.append("") }
             lines.append(line)
         }
@@ -80,7 +80,7 @@ extension Hand {
         return lines.joined(separator: "\n")
     }
 
-    /// Whether line `index` of the story starts a new betting round.
+    /// Whether line `index` of the log starts a new betting round.
     func isDeal(_ index: Int) -> Bool {
         guard index > 0 else { return true }
         return if case .deal = events[index - 1] { true } else { false }

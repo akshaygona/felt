@@ -213,7 +213,7 @@ private struct Clock {
 
     @Test func aHandWithSidePots() throws {
         let hand = try hand([100_00, 20_00, 50_00], hole: ["Ks Kh", "As Ah", "Qs Qh"], "r300,r2000,r5000,c,2c Td 9h,Jc,3s")
-        #expect(hand.story() == ["SB posts $0.50, BB posts $1", "You raise to $3", "SB raises to $20, all-in", "BB raises to $50, all-in", "You call $47",
+        #expect(hand.log() == ["SB posts $0.50, BB posts $1", "You raise to $3", "SB raises to $20, all-in", "BB raises to $50, all-in", "You call $47",
                                  "Flop 2♣ 10♦ 9♥, pot $120", "Turn J♣, pot $120", "River 3♠, pot $120"])
         #expect(hand.ending() == ["You show K♠ K♥, pair of kings", "SB shows A♠ A♥, pair of aces", "BB shows Q♠ Q♥, pair of queens",
                                   "SB wins the main pot of $60. You win the side pot of $60"])
@@ -249,7 +249,7 @@ private struct Clock {
 
     @Test func aHandThatEndsBeforeTheFlop() throws {
         let hand = try hand([Int](repeating: 100_00, count: 6), hole: ["As Kd"], "f,f,f,r300,f,f")
-        #expect(hand.story().dropFirst() == ["UTG folds", "HJ folds", "CO folds", "You raise to $3", "SB folds", "BB folds"])
+        #expect(hand.log().dropFirst() == ["UTG folds", "HJ folds", "CO folds", "You raise to $3", "SB folds", "BB folds"])
         #expect(hand.ending(me: "I") == ["I take back $2 nobody called", "I win the pot of $2.50"])
         #expect(hand.text.hasSuffix("I win the pot of $2.50\n\nMy result: +$1.50"))
         #expect(hand.text.contains("\nUTG $100\nHJ $100\nCO $100\nBTN $100 (me)\nSB $100\nBB $100\n"))
@@ -312,8 +312,8 @@ private struct Clock {
             }
             let lucky = hand.state.alive.randomElement(using: &random)!
             hand.winners = hand.state.winners(cards: hand.cards) ?? hand.state.pots.map { $0.seats.contains(lucky) ? [lucky] : $0.seats }
-            let story = hand.story(), ending = hand.ending()
-            #expect(story.count == hand.events.count + 1 && !story.contains(""))
+            let log = hand.log(), ending = hand.ending()
+            #expect(log.count == hand.events.count + 1 && !log.contains(""))
             #expect(ending.isEmpty == (hand.net == nil) && ending.last?.contains("pot") != false)
             if let net = hand.net { #expect(hand.text.hasSuffix("My result: \(net[0].signedMoney)")) }
         }
