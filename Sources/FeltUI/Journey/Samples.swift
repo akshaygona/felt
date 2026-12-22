@@ -88,7 +88,7 @@ import PokerKit
     }()
 
     /// A full table, the tightest fit for the replay.
-    static let nine = deal(["You", "Kim", "Ana", "Leo", "Priya", "Sam", "Tom", "Mia", "Raj"].map { Seat(name: $0, stack: 100_00) }, button: 6, date: today)
+    static let ten = deal(["You", "Kim", "Ana", "Leo", "Priya", "Sam", "Tom", "Mia", "Raj", "Zoe"].map { Seat(name: $0, stack: 100_00) }, button: 6, date: today)
 
     private static func record(_ title: String, start: Date, count: Int) -> Session {
         let setup = TableSetup.standard()

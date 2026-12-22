@@ -298,7 +298,7 @@ extension Snapshots {
             shot("hand", wait: 20) { HandPage(hand: Samples.hand, number: 23, step: 10) },
             shot("hand-small", wait: 20, size: small) { HandPage(hand: Samples.hand, number: 23, step: 10) },
             shot("hand-whole", wait: 20, size: CGSize(width: 393, height: 2300)) { HandPage(hand: Samples.hand, number: 23, step: 18, open: 13) },
-            shot("hand-nine", wait: 3) { HandPage(hand: Samples.nine, number: 7, step: 12) },
+            shot("hand-ten") { HandPage(hand: Samples.ten, number: 7, step: 12) },
         ]
     }
 }

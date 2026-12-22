@@ -17,9 +17,9 @@ struct TableView: View {
             let size = proxy.size
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let radius = CGSize(width: size.width / 2 - 43, height: size.height / 2 - 34)
-            Capsule()
+            Capsule(style: .circular)
                 .fill(Color.baize.gradient)
-                .overlay(Capsule().strokeBorder(Color.black.opacity(0.35), lineWidth: 8))
+                .overlay(Capsule(style: .circular).strokeBorder(Color.black.opacity(0.35), lineWidth: 8))
                 .padding(.horizontal, 30)
                 .padding(.vertical, 26)
             VStack(spacing: 6) {
