@@ -197,7 +197,7 @@ private func deal(_ seed: UInt64, players: Int = 6, depth: Int = 100, focus: Foc
 }
 
 @Suite struct ChartTests {
-    private func chart(_ topic: String) async throws -> Chart {
+    private func chart(_ topic: String) async throws -> RangeChart {
         let situation = try #require(Situation.all(players: 6).first { $0.topic == topic })
         return try #require(await situation.chart(at: PracticeTable(), strategy: Toy.solve))
     }
@@ -299,12 +299,12 @@ private func deal(_ seed: UInt64, players: Int = 6, depth: Int = 100, focus: Foc
     @Test func formComparesTwoStretchesAndCountsToday() throws {
         let old = (0..<200).map { answer("a\($0)", $0 % 2 == 0, day: -3, loss: 0.2) }
         let new = (0..<200).map { answer("b\($0)", $0 % 4 != 0, loss: 0.1) }
-        let form = Form(old + new + [answer("n", false, drill: .numbers)], now: noon)
+        let form = PracticeForm(old + new + [answer("n", false, drill: .numbers)], now: noon)
         let recent = try #require(form.recent), before = try #require(form.before)
         #expect(abs(recent.loss - 10) < 1e-9 && recent.accuracy == 0.75 && abs(before.loss - 20) < 1e-9 && before.accuracy == 0.5)
         #expect(form.today == 201)
-        #expect(Form([], now: noon) == Form([answer("n", true, day: -9, drill: .paint)], now: noon))
-        #expect(Form(new, now: noon).before == nil)
+        #expect(PracticeForm([], now: noon) == PracticeForm([answer("n", true, day: -9, drill: .paint)], now: noon))
+        #expect(PracticeForm(new, now: noon).before == nil)
     }
 
     @Test func leaksRankByWhatTheyCost() {

@@ -63,7 +63,7 @@ public struct Memory: Sendable {
 }
 
 /// How practice is going: the last 200 decisions next to the 200 before.
-public struct Form: Hashable, Sendable {
+public struct PracticeForm: Hashable, Sendable {
     public struct Stretch: Hashable, Sendable {
         /// Big blinds given up per 100 decisions.
         public let loss: Double
@@ -119,5 +119,13 @@ public struct Leak: Hashable, Identifiable, Sendable {
                         loss: recent.reduce(0) { $0 + $1.loss }, accuracy: recent.accuracy)
         }
         .sorted { ($0.loss, 1 - $0.accuracy, $1.topic) > ($1.loss, 1 - $1.accuracy, $0.topic) }
+    }
+}
+
+extension Memory {
+    /// A situation to paint: weak ones are more likely.
+    public func pick(from situations: [Situation], seed: UInt64) -> Situation? {
+        var random = SplitMix(state: seed)
+        return situations.map { weight(topic: $0.topic) }.pick(using: &random).map { situations[$0] }
     }
 }

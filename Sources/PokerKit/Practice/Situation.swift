@@ -73,9 +73,9 @@ public struct Situation: Hashable, Identifiable, Sendable {
         return line
     }
 
-    public func chart(at table: PracticeTable, strategy: StrategySource) async -> Chart? {
+    public func chart(at table: PracticeTable, strategy: StrategySource) async -> RangeChart? {
         guard let line = await line(at: table, strategy: strategy), let node = await strategy(line.hand) else { return nil }
-        return Chart(hand: line.hand, node: node, range: line.ranges[node.seat])
+        return RangeChart(hand: line.hand, node: node, range: line.ranges[node.seat])
     }
 
     /// The next question for the preflop drill: one that was missed and is due, or a hand worth asking in one of `situations`.
@@ -102,7 +102,7 @@ public struct Situation: Hashable, Identifiable, Sendable {
 }
 
 /// One decision seen from above: what every hand its player can hold does there.
-public struct Chart: Sendable {
+public struct RangeChart: Sendable {
     public let hand: Hand
     public let node: NodeStrategy
     public let range: HandRange
