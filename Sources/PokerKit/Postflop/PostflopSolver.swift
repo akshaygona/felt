@@ -101,7 +101,7 @@ package enum PostflopSolver {
             var strategies = [NodeStrategy?](repeating: nil, count: game.tree.moves.count)
             for p in 0..<game.players where !Task.isCancelled {
                 worth.append(game.worth(p, best: false, all))
-                for act in game.layouts[0].acts where act.player == p { strategies[act.slot - game.players] = game.strategy(act) }
+                for act in game.layouts[0].acts where act.player == p { strategies[act.slot - game.players] = game.strategy(act, pot: spot.start.pot) }
             }
             let tree = game.tree, answers = strategies
             return (RoundSolution(isEstimate: !isHeadsUp, exploitability: isHeadsUp ? gap : nil) { path in
@@ -149,24 +149,25 @@ package enum PostflopSolver {
 
 extension Equilibrium {
     /// What a player does at one node of the current round and what each move is worth, after a sweep for that player.
-    fileprivate func strategy(_ act: Layout.Act) -> NodeStrategy {
+    fileprivate func strategy(_ act: Layout.Act, pot: Int) -> NodeStrategy {
         let node = act.slot - players, p = act.player, hands = root.hands[p], moves = tree.moves[node]
         let met = rivalWeight(p, node: act.slot), spent = Float(tree.spent[node][p])
         let table = floats(layouts[0].sums + act.table), stride = layouts[0].strides[p] * 8
         var frequency = moves.map { _ in [Float](repeating: 0, count: Combo.count) }, ev = frequency
+        // The first rounds of learning leave traces. A move this far below the best one, by the finished numbers, is not played.
+        let mistake = 0.02 * Float(pot + tree.spent[node].reduce(0, +))
         for k in 0..<hands.full * 8 where k < hands.count || (k >= hands.width * 8 && k < hands.width * 8 + hands.tail) {
             let combo = Int(hands.from[k])
-            var best = 0, total: Float = 0
+            var best = 0
             for m in moves.indices {
                 let value = floats(frame.value + (act.child + m) * frame.width)[k]
                 // No rival hand is left to meet: nothing to say about money.
                 ev[m][combo] = moves[m] == .fold || met[k] < 1e-9 ? 0 : value / met[k] + spent
                 if ev[m][combo] > ev[best][combo] { best = m }
-                if k < hands.count { total += table[m * stride + k] }
             }
-            for m in moves.indices {
-                frequency[m][combo] = total > 0 ? table[m * stride + k] / total : m == best ? 1 : 0
-            }
+            let often = moves.indices.map { k < hands.count && ev[$0][combo] >= ev[best][combo] - mistake ? table[$0 * stride + k] : 0 }
+            let total = often.reduce(0, +)
+            for m in moves.indices { frequency[m][combo] = total > 0 ? often[m] / total : m == best ? 1 : 0 }
         }
         return NodeStrategy(seat: tree.seats[p], moves: moves, frequency: frequency, ev: ev)
     }

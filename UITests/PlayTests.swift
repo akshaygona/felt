@@ -58,6 +58,42 @@ final class PlayTests: XCTestCase {
         shot("Hand 6 journey")
     }
 
+    @MainActor func testAnswersAQuestionInEveryDrill() {
+        continueAfterFailure = false
+        app.launch()
+        app.tabBars.buttons["Practice"].tap()
+        for (n, drill) in ["Play hands", "Preflop"].enumerated() {
+            button(drill).tap()
+            // The first question waits for the solver, and a simulator on GitHub is slow.
+            let fold = app.buttons["Fold"], check = app.buttons["Check"]
+            for _ in 0..<120 where !fold.exists && !check.exists { sleep(1) }
+            shot("Drill \(n + 1) \(drill)")
+            (fold.exists ? fold : check).tap()
+            shot("Drill \(n + 1) \(drill) graded")
+            goBack()
+        }
+        let grid = app.descendants(matching: .any)["Starting hand grid"].firstMatch
+        button("Charts").tap()
+        XCTAssertTrue(grid.waitForExistence(timeout: 120), "No chart after two minutes")
+        shot("Drill 3 chart")
+        goBack()
+        button("Paint the range").tap()
+        XCTAssertTrue(grid.waitForExistence(timeout: 120), "Nothing to paint after two minutes")
+        grid.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.04)).press(forDuration: 0.1, thenDragTo: grid.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.12)))
+        app.buttons["Check"].tap()
+        XCTAssertTrue(app.buttons["Try again"].waitForExistence(timeout: 10), "The painted range was not graded")
+        shot("Drill 4 painted")
+        goBack()
+        button("Numbers").tap()
+        app.buttons["choice 0"].tap()
+        shot("Drill 5 numbers")
+        goBack()
+        XCTAssertTrue(app.staticTexts["4 answers today"].waitForExistence(timeout: 10), "The answers were not counted")
+        shot("Drill 6 home")
+    }
+
+    @MainActor private func goBack() { app.navigationBars.buttons.firstMatch.tap() }
+
     /// The largest text size most people use must not cut anything off. The pictures are for a person to look at.
     @MainActor func testLargeText() {
         let app = app

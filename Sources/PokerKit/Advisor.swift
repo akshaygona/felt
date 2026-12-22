@@ -115,6 +115,7 @@ public actor Advisor {
     private static let doubt: Float = 0.005
 
     private let effort: Effort
+    private let amount: @Sendable (Int) -> String
     private let solve: Solve
     private let bench = Bench()
     private var rounds: [Street: Round] = [:]
@@ -122,10 +123,14 @@ public actor Advisor {
     private var sleepers: [Int: CheckedContinuation<Void, Never>] = [:]
     private var tickets = 0
 
-    public init(effort: Effort = .full) { self.init(effort: effort) { Solver.solve($0, effort: $1, progress: $2) } }
+    /// `amount` writes the money in the reasons, in dollars unless told otherwise.
+    public init(effort: Effort = .full, amount: @escaping @Sendable (Int) -> String = { $0.money }) {
+        self.init(effort: effort, amount: amount) { Solver.solve($0, effort: $1, progress: $2) }
+    }
 
-    init(effort: Effort, solve: @escaping Solve) {
+    init(effort: Effort, amount: @escaping @Sendable (Int) -> String = { $0.money }, solve: @escaping Solve) {
         self.effort = effort
+        self.amount = amount
         self.solve = solve
     }
 
@@ -165,7 +170,7 @@ public actor Advisor {
                 let path = Array(round.path.prefix(i))
                 guard let node = solution.node(path) else { return graded }
                 if node.seat == hand.hero {
-                    let advice = Self.advice(hand: hand, state: state, node: node, solution: solution, path: path, ranges: ranges, isFinal: true)
+                    let advice = Self.advice(hand: hand, state: state, node: node, solution: solution, path: path, ranges: ranges, isFinal: true, amount: amount)
                     graded.append(GradedMove(id: event, move: move, advice: advice, loss: advice.loss(move)))
                 }
                 Self.narrow(&ranges, by: move, at: node)
@@ -190,7 +195,7 @@ public actor Advisor {
                 if let node = solution.node(Array(spot.path.prefix(i))) { Self.narrow(&ranges, by: move, at: node) }
             }
             if let node = solution.node(spot.path) {
-                let advice = Self.advice(hand: hand, state: state, node: node, solution: solution, path: spot.path, ranges: ranges, isFinal: round.isFinal, shown: best)
+                let advice = Self.advice(hand: hand, state: state, node: node, solution: solution, path: spot.path, ranges: ranges, isFinal: round.isFinal, amount: amount, shown: best)
                 best = advice.best.move
                 report(advice)
             }
@@ -331,7 +336,7 @@ public actor Advisor {
     }
 
     private static func advice(hand: Hand, state: HandState, node: NodeStrategy, solution: RoundSolution, path: [Move],
-                               ranges: [HandRange], isFinal: Bool, shown: Move? = nil) -> Advice {
+                               ranges: [HandRange], isFinal: Bool, amount: (Int) -> String, shown: Move? = nil) -> Advice {
         let hero = Combo(hand.heroCards[0], hand.heroCards[1])
         let options = node.moves.indices.map { m in
             Advice.Option(move: node.moves[m], frequency: Double(node.frequency[m][hero.index]), ev: Double(node.ev[m][hero.index]))
@@ -362,7 +367,7 @@ public actor Advisor {
             reasons.append("They should fold about \(percent(folds)). As a pure bluff it needs \(percent(Double(risk) / Double(risk + state.pot))).")
         }
         if let runnerUp, runnerUp.frequency > 0.2 {
-            reasons.append("It is close: perfect play mixes this with \(state.describe(runnerUp.move).lowercasedFirst) \(percent(runnerUp.frequency)) of the time.")
+            reasons.append("It is close: perfect play mixes this with \(state.describe(runnerUp.move, amount: amount).lowercasedFirst) \(percent(runnerUp.frequency)) of the time.")
         }
         return Advice(options: options, equity: share, price: price, pot: state.pot, bigBlind: state.bigBlind, reasons: reasons, node: node, ranges: ranges,
                       isEstimate: solution.isEstimate, isFinal: isFinal, best: best)

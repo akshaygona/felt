@@ -215,6 +215,18 @@ private func index(_ hand: String) -> Int { Combo(hand)!.index }
         #expect(first.frequency == second.frequency && first.ev == second.ev)
     }
 
+    @Test(.enabled(if: isOptimised)) func itNeverPlaysWhatItCallsAMistake() throws {
+        let start = headsUp(pot: 600, stack: 9700, chip: 50, ["Kh", "7c", "2s"])
+        let solution = Solver.solve(Spot(start: start, ranges: ranges("22+,A2s+,K5s+,QTs+,J9s+,T8s+,97s+,87s,76s,ATo+,KTo+,QJo", "22+,A2s+,K9s+,QTs+,JTs,AJo+,KQo")), effort: .quick)
+        for (path, pot) in [([], 600), ([.raise(to: 200)], 800)] as [([Move], Float)] {
+            let node = try #require(solution.node(path))
+            for combo in 0..<Combo.count {
+                let best = node.ev.map { $0[combo] }.max()!
+                #expect(node.moves.indices.allSatisfy { node.frequency[$0][combo] == 0 || node.ev[$0][combo] >= best - 0.0201 * pot })
+            }
+        }
+    }
+
     /// While the boards are being sorted, while learning, and while an answer is worked out.
     @Test(.enabled(if: isOptimised), arguments: [5, 30, 170, 400, 1000], [2, 9]) func cancellingStopsTheWork(_ milliseconds: Int, _ players: Int) async throws {
         let spot = try crowd(players)

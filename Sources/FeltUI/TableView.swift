@@ -11,6 +11,7 @@ struct TableView: View {
     /// Money won or lost, once the hand is over.
     var net: [Int]?
     var onSeat: ((Int) -> Void)?
+    @Environment(\.amount) private var amount
 
     var body: some View {
         GeometryReader { proxy in
@@ -28,7 +29,7 @@ struct TableView: View {
                         CardView(card: i < state.board.count ? state.board[i] : nil, width: 32).accessibilityHidden(i >= state.board.count)
                     }
                 }
-                Text("Pot \(state.pot.money)").figure(.headline).foregroundStyle(Color.ink)
+                Text("Pot \(amount(state.pot))").figure(.headline).foregroundStyle(Color.ink)
             }
             .position(center)
             ForEach(0..<state.seatCount, id: \.self) { seat in
@@ -70,6 +71,7 @@ private struct SeatView: View {
     let isHero: Bool
     let cards: [Card]
     let net: Int?
+    @Environment(\.amount) private var amount
 
     static func width(cards: Int) -> CGFloat { cards == 0 ? 78 : 124 }
 
@@ -81,11 +83,11 @@ private struct SeatView: View {
                 HStack(spacing: 2) { ForEach(cards) { CardView(card: $0, width: 24) } }
             }
             VStack(spacing: 0) {
-                Text(name).font(.system(size: 12, weight: .semibold))
+                if !name.isEmpty { Text(name).font(.system(size: 12, weight: .semibold)) }
                 if let net {
-                    Text(net.signedMoney).font(number).foregroundStyle(net > 0 ? Color.good : net < 0 ? Color.bad : Color.dim)
+                    Text(signed(net)).font(number).foregroundStyle(net > 0 ? Color.good : net < 0 ? Color.bad : Color.dim)
                 } else {
-                    Text(state.folded[seat] ? "Folded" : state.stacks[seat] == 0 ? "All-in" : state.stacks[seat].money)
+                    Text(state.folded[seat] ? "Folded" : state.stacks[seat] == 0 ? "All-in" : amount(state.stacks[seat]))
                         .font(number).foregroundStyle(Color.dim)
                 }
             }
@@ -100,7 +102,7 @@ private struct SeatView: View {
         .overlay(alignment: .top) {
             HStack(spacing: 3) {
                 badge(state.position(seat), ink: isDealer ? .page : isHero ? .brass : .dim, color: isDealer ? .brass : .page)
-                if state.bets[seat] > 0, net == nil { badge(state.bets[seat].money, ink: .page, color: .ink) }
+                if state.bets[seat] > 0, net == nil { badge(amount(state.bets[seat]), ink: .page, color: .ink) }
             }
             .fixedSize()
             .offset(y: -11)
@@ -108,7 +110,7 @@ private struct SeatView: View {
         .opacity(state.folded[seat] ? 0.45 : 1)
         .contentShape(.rect)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(name), \(state.position(seat))\(isDealer ? ", dealer" : "")")
+        .accessibilityLabel("\(name.isEmpty ? "" : name + ", ")\(state.position(seat))\(isDealer ? ", dealer" : "")")
         .accessibilityValue(spoken)
         .accessibilityAddTraits(isActing ? .isSelected : [])
     }
@@ -116,11 +118,13 @@ private struct SeatView: View {
     private var number: Font { .system(size: 12, weight: .semibold, design: .rounded).monospacedDigit() }
 
     private var spoken: String {
-        if let net { return net.signedMoney }
+        if let net { return signed(net) }
         if state.folded[seat] { return "Folded" }
-        let bet = state.bets[seat] > 0 ? ", bet \(state.bets[seat].money)" : ""
-        return (state.stacks[seat] == 0 ? "All-in" : "\(state.stacks[seat].money) left") + bet
+        let bet = state.bets[seat] > 0 ? ", bet \(amount(state.bets[seat]))" : ""
+        return (state.stacks[seat] == 0 ? "All-in" : "\(amount(state.stacks[seat])) left") + bet
     }
+
+    private func signed(_ net: Int) -> String { (net > 0 ? "+" : "") + amount(net) }
 
     private func badge(_ text: String, ink: Color, color: Color) -> some View {
         Text(text).font(.system(size: 11, weight: .heavy, design: .rounded).monospacedDigit())

@@ -55,6 +55,8 @@ struct RangeGrid: View {
     var highlight: HandClass?
     /// Called for the square under the finger, once each time it changes.
     var onTouch: ((HandClass) -> Void)?
+    /// What VoiceOver reads for a square. The colours say nothing to it.
+    var spoken: ((HandClass) -> String)?
     let fill: (HandClass) -> [(color: Color, share: Double)]
     @State private var touched: HandClass?
 
@@ -91,19 +93,39 @@ struct RangeGrid: View {
                         let (row, column) = (Int(drag.location.y / side), Int(drag.location.x / side))
                         guard (0..<13).contains(row), (0..<13).contains(column) else { return }
                         let square = HandClass(index: row * 13 + column)
-                        if square != touched { touched = square; onTouch(square) }
+                        guard square != touched else { return }
+                        // A fast finger jumps over squares, so touch everything on the way.
+                        let from = touched ?? square, steps = max(abs(row - from.row), abs(column - from.column), 1)
+                        for step in 1...steps {
+                            onTouch(HandClass(index: (from.row + (row - from.row) * step / steps) * 13 + from.column + (column - from.column) * step / steps))
+                        }
+                        touched = square
                     }.onEnded { _ in touched = nil })
                 }
             }
         }
         .accessibilityLabel("Starting hand grid")
+        .accessibilityChildren {
+            if let spoken {
+                Grid(horizontalSpacing: 0, verticalSpacing: 0) {
+                    ForEach(0..<13, id: \.self) { row in
+                        GridRow {
+                            ForEach(HandClass.all[(row * 13)..<(row * 13 + 13)]) { square in
+                                Button(square.description) { onTouch?(square) }.accessibilityValue(spoken(square))
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 extension RangeGrid {
     /// What `node` does with every hand in `range`.
-    init(node: NodeStrategy, range: HandRange, highlight: HandClass? = nil, onTouch: ((HandClass) -> Void)? = nil) {
-        self.init(highlight: highlight, onTouch: onTouch) { square in
+    init(node: NodeStrategy, range: HandRange, highlight: HandClass? = nil, onTouch: ((HandClass) -> Void)? = nil,
+         spoken: ((HandClass) -> String)? = nil) {
+        self.init(highlight: highlight, onTouch: onTouch, spoken: spoken) { square in
             zip(node.moves.indices, node.mix(square, range: range)).reversed().map { (node.color($0), $1) }
         }
     }
@@ -122,6 +144,7 @@ struct MoveBars: View {
     let state: HandState
     /// The move the player picked, if any.
     var picked: Move?
+    @Environment(\.amount) private var amount
 
     var body: some View {
         VStack(spacing: 10) {
@@ -129,10 +152,11 @@ struct MoveBars: View {
                 let share = Double(node.frequency[m][combo.index])
                 VStack(spacing: 5) {
                     HStack {
-                        Text(state.describe(move)).font(.system(.subheadline, design: .rounded, weight: .semibold))
+                        Text(state.describe(move, amount: amount)).font(.system(.subheadline, design: .rounded, weight: .semibold))
                         if move == picked { Image(systemName: "hand.point.left.fill").foregroundStyle(Color.brass).accessibilityLabel("Your move") }
                         Spacer()
-                        Text(Int(node.ev[m][combo.index].rounded()).signedMoney).figure(.subheadline, weight: .medium).foregroundStyle(Color.dim)
+                        let value = Int(node.ev[m][combo.index].rounded())
+                        Text((value > 0 ? "+" : "") + amount(value)).figure(.subheadline, weight: .medium).foregroundStyle(Color.dim)
                         Text(share, format: .percent.precision(.fractionLength(0))).figure(.subheadline).frame(width: 52, alignment: .trailing)
                     }
                     GeometryReader { proxy in
@@ -151,4 +175,16 @@ struct MoveBars: View {
 extension Int {
     /// "+$4.50", "-$3".
     var signedMoney: String { self > 0 ? "+" + money : money }
+}
+
+private struct AmountKey: EnvironmentKey {
+    static let defaultValue: @Sendable (Int) -> String = { $0.money }
+}
+
+extension EnvironmentValues {
+    /// How amounts are written: in dollars, unless a screen counts in big blinds.
+    var amount: @Sendable (Int) -> String {
+        get { self[AmountKey.self] }
+        set { self[AmountKey.self] = newValue }
+    }
 }
