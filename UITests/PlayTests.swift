@@ -65,12 +65,7 @@ final class PlayTests: XCTestCase {
         app.tabBars.buttons["Practice"].tap()
         for (n, drill) in ["Play hands", "Preflop"].enumerated() {
             button(drill).tap()
-            // The first question waits for the solver, and a simulator on GitHub is slow.
-            let fold = app.buttons["Fold"], check = app.buttons["Check"]
-            for _ in 0..<120 where !fold.exists && !check.exists { sleep(1) }
-            shot("Drill \(n + 1) \(drill)")
-            (fold.exists ? fold : check).tap()
-            shot("Drill \(n + 1) \(drill) graded")
+            answer("Drill \(n + 1) \(drill)")
             goBack()
         }
         let grid = app.descendants(matching: .any)["Starting hand grid"].firstMatch
@@ -89,10 +84,21 @@ final class PlayTests: XCTestCase {
         goBack()
         button("Numbers").tap()
         app.buttons["choice 0"].tap()
+        sleep(1)
         shot("Drill 5 numbers")
         goBack()
         XCTAssertTrue(app.staticTexts["4 answers today"].waitForExistence(timeout: 10), "The answers were not counted")
         shot("Drill 6 home")
+    }
+
+    /// Folds or checks as soon as the question is there. The first one waits for the solver, and a simulator on GitHub is slow.
+    @MainActor private func answer(_ name: String) {
+        let fold = app.buttons["Fold"], check = app.buttons["Check"]
+        for _ in 0..<120 where !fold.exists && !check.exists { sleep(1) }
+        shot(name)
+        (fold.exists ? fold : check).tap()
+        sleep(1)  // until the screen stands still
+        shot(name + " graded")
     }
 
     @MainActor private func goBack() { app.navigationBars.buttons.firstMatch.tap() }
@@ -107,6 +113,15 @@ final class PlayTests: XCTestCase {
             app.tabBars.buttons[name].tap()
             shot("Large 2 \(name)")
         }
+        app.tabBars.buttons["Practice"].tap()
+        button("Play hands").tap()
+        answer("Large 4 hand")
+        goBack()
+        button("Numbers").tap()
+        app.buttons["choice 0"].tap()
+        sleep(1)
+        shot("Large 5 numbers")
+        goBack()
         app.tabBars.buttons["Play"].tap()
         app.buttons["New table"].tap()
         XCTAssertTrue(app.buttons["Start game"].waitForExistence(timeout: 10))
