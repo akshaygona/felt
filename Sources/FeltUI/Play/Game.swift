@@ -227,19 +227,20 @@ final class Game: Identifiable {
     var openPot: (name: String?, amount: Int, seats: [Int]) {
         let pots = state.pots
         let contested = pots.count { $0.seats.count > 1 }
-        if isSkipping || contested < 2 { return (nil, pots.filter { $0.seats.count > 1 }.reduce(0) { $0 + $1.amount }, state.alive) }
+        if awarded.isEmpty, isSkipping || contested < 2 { return (nil, pots.filter { $0.seats.count > 1 }.reduce(0) { $0 + $1.amount }, state.alive) }
         let pot = pots[min(awarded.count, pots.count - 1)]
         return (awarded.isEmpty ? "Main pot" : contested > 2 ? "Side pot \(awarded.count)" : "Side pot", pot.amount, pot.seats)
     }
 
-    /// Gives the open pot to these seats. Money that only one player can win goes back to them without asking.
+    /// Gives the open pot to these seats, and after skipping also every other pot they can win. Money that only one
+    /// player can win goes back to them without asking.
     func award(_ seats: [Int]) {
         let pots = state.pots
-        if isSkipping {
-            awarded = pots.map { pot in pot.seats.contains(where: seats.contains) ? pot.seats.filter(seats.contains) : pot.seats }
-        } else {
-            awarded.append(seats)
-            while awarded.count < pots.count, pots[awarded.count].seats.count == 1 { awarded.append(pots[awarded.count].seats) }
+        awarded.append(seats)
+        while awarded.count < pots.count {
+            let able = pots[awarded.count].seats, winners = isSkipping ? able.filter(seats.contains) : []
+            if able.count > 1, winners.isEmpty { break }
+            awarded.append(able.count == 1 ? able : winners)
         }
         guard awarded.count == pots.count else { return taps += 1 }
         session.current!.winners = awarded

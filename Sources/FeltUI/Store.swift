@@ -55,7 +55,8 @@ public final class Store {
         answers.append(answer)
         attempt {
             let line = try JSONEncoder().encode(answer) + Data("\n".utf8)
-            guard let handle = try? FileHandle(forWritingTo: answerFile) else { return try line.write(to: answerFile) }
+            try? Data().write(to: answerFile, options: .withoutOverwriting)
+            let handle = try FileHandle(forWritingTo: answerFile)
             defer { try? handle.close() }
             try handle.seekToEnd()
             try handle.write(contentsOf: line)

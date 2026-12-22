@@ -103,7 +103,8 @@ public struct HandState: Hashable, Sendable {
     public func raiseRange(_ seat: Int) -> ClosedRange<Int>? {
         let most = bets[seat] + stacks[seat]
         let someoneCanAnswer = alive.contains { $0 != seat && stacks[$0] > 0 }
-        guard mayRaise[seat], most > toMatch, someoneCanAnswer else { return nil }
+        // Several short all-ins can add up to a full raise, which lets a player who already acted raise again.
+        guard mayRaise[seat] || toMatch - bets[seat] >= raiseStep, most > toMatch, someoneCanAnswer else { return nil }
         return min(most, toMatch + raiseStep)...most
     }
 
@@ -216,8 +217,8 @@ public struct HandState: Hashable, Sendable {
     private mutating func advance(after seat: Int) {
         guard alive.count > 1 else { phase = .over; return }
         let withChips = alive.filter { stacks[$0] > 0 }
-        // A lone player with chips who owes nothing has nobody left to bet against.
-        if withChips.count == 1, toCall(withChips[0]) == 0 { pending[withChips[0]] = false }
+        // A lone player with chips who has matched everyone else's bet has nobody left to bet against.
+        if withChips.count == 1, alive.allSatisfy({ bets[$0] <= bets[withChips[0]] }) { pending[withChips[0]] = false }
         for step in 1...seatCount {
             let next = (seat + step) % seatCount
             if pending[next], !folded[next], stacks[next] > 0 { phase = .act(next); return }

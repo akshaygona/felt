@@ -62,6 +62,20 @@ import Testing
         #expect(state.phase == .deal(3))
     }
 
+    /// Two short all-ins that add up to a full raise do.
+    @Test func shortAllInsCanAddUpToARaise() throws {
+        var state = table([400, 500, 10_000, 10_000])
+        try state.play(.raise(to: 300)); try state.play(.raise(to: 400)); try state.play(.raise(to: 500)); try state.play(.call)
+        #expect(state.phase == .act(3) && state.raiseRange(3) == 700...10_000)
+    }
+
+    /// The big blind has less than the small blind put in, so there is nothing left to call.
+    @Test func nobodyCallsMoneyThatCannotBeWon() throws {
+        var state = table([10_000, 10_000, 30])
+        try state.play(.fold)
+        #expect(state.phase == .deal(3) && state.net(winners: [[2], [1]]) == [0, -30, 30])
+    }
+
     @Test func sidePotsGoToTheRightPlayers() throws {
         var state = table([2_000, 5_000, 10_000])
         try state.play(.raise(to: 2_000)); try state.play(.raise(to: 5_000)); try state.play(.call)

@@ -148,6 +148,16 @@ extension Game {
         #expect(game.step == .cards && game.dealer == "P1")
     }
 
+    @Test func skippingStillAsksWhoWonTheSidePot() throws {
+        let game = try game([100_00, 20_00, 50_00, 100_00])
+        game.run("7s 2d,r300,f,r2000,r5000,c")
+        game.skipToWinner()
+        game.award([1])
+        #expect(game.step == .showdown && game.openPot.name == "Side pot" && game.openPot.amount == 60_00 && game.openPot.seats == [2, 3])
+        game.award([2])
+        #expect(game.step == .over && game.chips == [100_00, 60_00, 60_00, 50_00])
+    }
+
     @Test func rebuysCountAsMoneyInOnlyForMe() throws {
         let game = try game()
         game.run("As Kd,r10000,c,c,2c 7d 9h,Jc,3s")
