@@ -150,6 +150,7 @@ import Testing
         func wrong(_ drill: Answer.Drill, _ topic: String, _ question: String) -> Answer { Answer(drill: drill, topic: topic, question: question, loss: 1, correct: false) }
         let answers = (0..<10).flatMap { _ in [wrong(.hands, "BB vs BTN open", "6-100-f,f,f,r250,f-KhTd"), wrong(.hands, "Flop, in position, facing a bet", "6-100-f-7h6h"),
                                                wrong(.paint, "Open from CO", "6-100-paint-Open from CO"), wrong(.numbers, "Pot odds", "potOdds-1")] }
-        #expect(Set(Leak.all(in: answers).map(Drill.init)) == [.preflop("BB vs BTN open"), .hands("Flop, in position, facing a bet"), .paint("Open from CO"), .numbers("Pot odds")])
+        let drills: Set<Drill> = [.preflop("BB vs BTN open"), .hands("Flop, in position, facing a bet"), .paint("Open from CO"), .numbers("Pot odds")]
+        #expect(Set(Leak.all(in: answers).map(Drill.init)) == drills)
     }
 }

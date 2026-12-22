@@ -105,11 +105,11 @@ struct PracticeHome: View {
     }
 
     private func leak(_ leak: Leak) -> some View {
-        let right = "\(leak.accuracy.formatted(.percent.precision(.fractionLength(0)))) right in \(leak.count)"
+        let right = "\(leak.accuracy.formatted(.percent.precision(.fractionLength(0)))) right in \(leak.count)", lost = Int((leak.loss * 10).rounded()) * 10
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(leak.topic).font(.system(.headline, design: .rounded, weight: .bold))
-                Text(leak.loss < 0.01 ? right : "\(Int((leak.loss * 10).rounded() * 10).bb) lost, \(right)").font(.subheadline).foregroundStyle(Color.dim)
+                Text(leak.loss < 0.01 ? right : "\(lost.bb) lost, \(right)").font(.subheadline).foregroundStyle(Color.dim)
             }
             Spacer(minLength: 0)
             Button {

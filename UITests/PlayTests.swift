@@ -61,6 +61,7 @@ final class PlayTests: XCTestCase {
     @MainActor func testAnswersAQuestionInEveryDrill() {
         continueAfterFailure = false
         app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Practice"].waitForExistence(timeout: 120))
         app.tabBars.buttons["Practice"].tap()
         for (n, drill) in ["Play hands", "Preflop"].enumerated() {
             button(drill).tap()
@@ -80,7 +81,9 @@ final class PlayTests: XCTestCase {
         button("Paint the range").tap()
         XCTAssertTrue(grid.waitForExistence(timeout: 120), "Nothing to paint after two minutes")
         grid.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.04)).press(forDuration: 0.1, thenDragTo: grid.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.12)))
-        app.buttons["Check"].tap()
+        // Some charts have a brush called "Check" above the button that checks.
+        let checks = app.buttons.matching(identifier: "Check")
+        checks.element(boundBy: checks.count - 1).tap()
         XCTAssertTrue(app.buttons["Try again"].waitForExistence(timeout: 10), "The painted range was not graded")
         shot("Drill 4 painted")
         goBack()

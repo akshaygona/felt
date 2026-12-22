@@ -119,13 +119,12 @@ package enum PostflopSolver {
         var early = [(rounds: 12, from: 0.15, to: 0.6), (rounds: 45, from: 0.5, to: 1.5)]
         var done = 0, reached: Double?
         while done < plan.iterations, !Task.isCancelled, Date().timeIntervalSince(clock) < plan.seconds {
-            let old = Double(done)
+            // Discounted regrets: early mistakes fade, and the average leans on late strategies.
+            let above = pow(Double(done), 1.5), below = sqrt(Double(done))
             done += 1
-            let now = picks(done)
+            let weight = pow(Double(done) / 100, 4), now = picks(done)
             for p in 0..<game.players where !Task.isCancelled {
-                // Discounted regrets: early mistakes fade, and the average leans on late strategies.
-                game.sweep(.init(player: p, learn: true, above: Float(pow(old, 1.5) / (pow(old, 1.5) + 1)), below: Float(sqrt(old) / (sqrt(old) + 1)),
-                                 weight: Float(pow(Double(done) / 100, 4))), now)
+                game.sweep(.init(player: p, learn: true, above: Float(above / (above + 1)), below: Float(below / (below + 1)), weight: Float(weight)), now)
             }
             if plan.target > 0, done % 25 == 0 {
                 reached = gap(nil)

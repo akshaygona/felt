@@ -64,8 +64,8 @@ public struct Situation: Hashable, Identifiable, Sendable {
             if step == .raise {
                 guard let here = await strategy(line.hand) else { return nil }
                 // The size it uses most.
-                let raises = here.moves.indices.filter { Area(here.moves[$0]) == .raise }
-                guard let m = raises.max(by: { here.frequency[$0].reduce(0, +) < here.frequency[$1].reduce(0, +) }) else { return nil }
+                let raises = here.moves.indices.filter { Area(here.moves[$0]) == .raise }, often = here.frequency.map { $0.reduce(0, +) }
+                guard let m = raises.max(by: { often[$0] < often[$1] }) else { return nil }
                 (node, move) = (here, here.moves[m])
             }
             guard (try? line.play(move, at: node)) != nil else { return nil }
@@ -121,8 +121,12 @@ public struct RangeChart: Sendable {
 
     /// What each move earns this square, in cents.
     public func ev(_ square: HandClass) -> [Double] {
-        let weights = square.combos.map { Double(max(range.weights[$0], 1e-6)) }
-        return node.ev.map { ev in zip(square.combos, weights).reduce(0) { $0 + Double(ev[$1.0]) * $1.1 } / weights.reduce(0, +) }
+        let weights = square.combos.map { Double(max(range.weights[$0], 1e-6)) }, total = weights.reduce(0, +)
+        return node.ev.map { ev in
+            var sum = 0.0
+            for (combo, weight) in zip(square.combos, weights) { sum += Double(ev[combo]) * weight }
+            return sum / total
+        }
     }
 
     /// The area this square plays most, leaving out mixes. Nil when the range does not hold it.

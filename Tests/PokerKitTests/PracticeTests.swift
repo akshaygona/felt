@@ -75,7 +75,8 @@ private func deal(_ seed: UInt64, players: Int = 6, depth: Int = 100, focus: Foc
             }
             let state = hand.hand.state
             if state.phase == .showdown, !state.folded[hand.hand.hero] {
-                #expect(hand.hand.net!.reduce(0, +) == 0)
+                let sum = hand.hand.net!.reduce(0, +)
+                #expect(sum == 0)
                 #expect(state.alive.allSatisfy { hand.hand.cards[$0]?.count == 2 })
             } else {
                 #expect(hand.hand.cards.count == 1)  // nobody has to show

@@ -63,7 +63,10 @@ public struct NumberQuestion: Identifiable, Sendable {
     /// Puts three wrong numbers next to the right one, at least `step` apart. Likely mistakes are used first.
     private mutating func offer(_ right: Int, mistakes: [Int], step: Int = 5, in range: ClosedRange<Int> = 2...98, unit: String = "%",
                                 _ random: inout SplitMix) {
-        let near = (1...20).flatMap { [right + $0 * step + Int.random(in: 0...(step / 2), using: &random), right - $0 * step - Int.random(in: 0...(step / 2), using: &random)] }
+        let near = (1...20).flatMap { away -> [Int] in
+            let up = Int.random(in: 0...(step / 2), using: &random), down = Int.random(in: 0...(step / 2), using: &random)
+            return [right + away * step + up, right - away * step - down]
+        }
         var numbers = [right]
         for number in mistakes.shuffled(using: &random) + near.prefix(6).shuffled(using: &random) + near where numbers.count < 4 && range.contains(number) {
             if numbers.allSatisfy({ abs($0 - number) >= step }) { numbers.append(number) }
