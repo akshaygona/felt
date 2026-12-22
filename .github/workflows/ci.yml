@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Package tests
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift test -c release -Xswiftc -enable-testing
+
+  screens:
+    name: UI tests
+    runs-on: macos-26
+    # A simulator on a GitHub runner sometimes hangs, and the default limit is six hours.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start an iPhone simulator with the newest iOS
+        run: |
+          id=$(xcrun simctl list devices available --json | jq -er '
+            [.devices | to_entries[] | select(.key | contains(".iOS-"))
+              | (.key | split("-")[1:] | map(-tonumber)) as $os
+              | .value[] | select(.name | startswith("iPhone")) | {$os, udid}]
+            | min_by(.os).udid')
+          xcrun simctl bootstatus "$id" -b
+          echo "SIMULATOR=$id" >> "$GITHUB_ENV"
+      - name: Build and test
+        run: |
+          xcodebuild test -project Felt.xcodeproj -scheme Felt -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -resultBundlePath Felt.xcresult ONLY_ACTIVE_ARCH=YES
+      - name: Export the screenshots
+        if: always()
+        run: |
+          xcrun xcresulttool export attachments --path Felt.xcresult --output-path screens
+          # Files arrive named by an id. The manifest has the name given to shot(), as "Play_0_<id>.png".
+          jq -r '.[].attachments[] | [.exportedFileName, (.suggestedHumanReadableName | sub("_[0-9]+_[0-9A-F-]{36}"; ""))] | @tsv' screens/manifest.json |
+            while IFS=$'\t' read -r file name; do mv -n "screens/$file" "screens/$name"; done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screens
+          path: screens
+
+  ipa:
+    name: Felt.ipa
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build for iPhone, without an Apple account
+        run: |
+          xcodebuild build -project Felt.xcodeproj -scheme Felt -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO
+      - name: Check and package
+        run: |
+          set -x
+          mkdir Payload
+          mv build/Build/Products/Release-iphoneos/Felt.app Payload/
+          test "$(lipo -archs Payload/Felt.app/Felt)" = arm64
+          info() { plutil -extract "$1" raw Payload/Felt.app/Info.plist; }
+          test "$(info CFBundleIdentifier)" = com.akshaygona.felt
+          # Without these two the owner cannot reach their data in the Files app.
+          test "$(info UIFileSharingEnabled)" = true
+          test "$(info LSSupportsOpeningDocumentsInPlace)" = true
+          # AltStore and Sideloadly replace this signature with the owner's. Some versions reject an app that has none at all.
+          codesign --force --sign - --timestamp=none Payload/Felt.app
+          codesign --verify --verbose=2 Payload/Felt.app
+          zip -qry Felt.ipa Payload
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Felt.ipa
+          path: Felt.ipa
+
+  release:
+    name: Attach Felt.ipa to the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, screens, ipa]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Felt.ipa
+      # The release exists already if the tag was made on the GitHub website.
+      - run: gh release create "$GITHUB_REF_NAME" Felt.ipa --generate-notes || gh release upload "$GITHUB_REF_NAME" Felt.ipa --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
