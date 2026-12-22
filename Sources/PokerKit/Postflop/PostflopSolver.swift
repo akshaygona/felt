@@ -49,13 +49,13 @@ package struct PostflopPlan: Sendable {
             iterations = isFull ? 200 : 40
         case (3, let street):
             menus = [BetMenu(bets: street == .river ? [0.5, 1] : [0.33, 0.75], raises: [0.6], allIn: 1.5, limit: 2)]
-            iterations = isFull ? 200 : 60
+            iterations = isFull ? 150 : 40
         case (4, _):
             menus = [BetMenu(bets: [0.5], raises: [0.6], allIn: 1.5, limit: 2)]
-            iterations = isFull ? 150 : 40
+            iterations = isFull ? 80 : 25
         case (let count, _):
             menus = [BetMenu(bets: [0.66], raises: [0.6], allIn: 1, limit: 1, crowd: count > 6 ? 2 : .max)]
-            iterations = isFull ? 100 : 30
+            iterations = (isFull ? 300 : 90) / count
         }
     }
 }
@@ -83,13 +83,13 @@ package enum PostflopSolver {
         func picks(_ t: Int, isAnswer: Bool = false) -> [Equilibrium.Pick] {
             guard spot.start.street != .river else { return [] }
             if isHeadsUp, spot.start.street == .turn { return runouts[0] }
-            let count = isAnswer ? isHeadsUp ? min(cards - 1, max(4, t / 4)) : min(runouts[0].count, 10 * t) : isHeadsUp ? 1 : 12
+            let count = isAnswer ? isHeadsUp ? min(cards - 1, max(4, t / 4)) : min(runouts[0].count, 6 * t) : isHeadsUp ? 1 : 12
             let start = isAnswer ? 0 : t * count
             if isHeadsUp { return runouts.map { list in .init(card: list[0].card, rivers: (0..<count).map { list[(start + $0) % list.count].rivers[0] }) } }
             return (0..<count).map { runouts[0][(start + $0) % runouts[0].count] }
         }
         func gap(_ worth: [Double]?) -> Double {
-            let all = picks(.max / 6, isAnswer: true)
+            let all = picks(1000, isAnswer: true)
             let best = (0..<game.players).reduce(0) { $0 + game.worth($1, best: true, all) }
             return (best - (worth?.reduce(0, +) ?? pot)) / Double(game.players) / pot
         }
@@ -140,7 +140,7 @@ extension Equilibrium {
     fileprivate func strategy(_ act: Layout.Act) -> NodeStrategy {
         let node = act.slot - players, p = act.player, hands = root.hands[p], moves = tree.moves[node]
         let met = rivalWeight(p, node: act.slot), spent = Float(tree.spent[node][p])
-        let stride = tableWidth(0, p) * 8
+        let table = floats(layouts[0].sums + act.table), stride = layouts[0].strides[p] * 8
         var frequency = moves.map { _ in [Float](repeating: 0, count: Combo.count) }, ev = frequency
         for k in 0..<hands.full * 8 where k < hands.count || (k >= hands.width * 8 && k < hands.width * 8 + hands.tail) {
             let combo = Int(hands.from[k])
@@ -150,10 +150,10 @@ extension Equilibrium {
                 // No rival hand is left to meet: nothing to say about money.
                 ev[m][combo] = moves[m] == .fold || met[k] < 1e-9 ? 0 : value / met[k] + spent
                 if ev[m][combo] > ev[best][combo] { best = m }
-                if k < hands.count { total += floats(sums[0] + act.table)[m * stride + k] }
+                if k < hands.count { total += table[m * stride + k] }
             }
             for m in moves.indices {
-                frequency[m][combo] = total > 0 ? floats(sums[0] + act.table)[m * stride + k] / total : m == best ? 1 : 0
+                frequency[m][combo] = total > 0 ? table[m * stride + k] / total : m == best ? 1 : 0
             }
         }
         return NodeStrategy(seat: tree.seats[p], moves: moves, frequency: frequency, ev: ev)

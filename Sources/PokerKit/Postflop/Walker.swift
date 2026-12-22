@@ -79,14 +79,13 @@ final class Walker {
 
     /// Follows everyone but the learner through the round: what each of them still holds after every move.
     func down(_ layout: Layout, _ frame: Frame, _ deal: Deal, block: Int, _ pass: Equilibrium.Pass) {
-        let start = block * game.blockSize[layout.depth]
-        let table = (pass.learn ? game.regrets : game.sums)[layout.depth] + start
-        let sums = game.sums[layout.depth] + start
+        let start = block * layout.blockSize
+        let table = (pass.learn ? layout.regrets : layout.sums) + start, sums = layout.sums + start
         let slip = layout.depth == 0 ? Self.slip : 0
         for act in layout.acts where act.player != pass.player {
             let width = deal.hands[act.player].width
             let average = pass.learn && act.listener == pass.player ? sums + act.table : nil
-            move(act, table + act.table, average, frame, stride: game.tableWidth(layout.depth, act.player), width, weight: pass.weight, slip) { _, reach in reach }
+            move(act, table + act.table, average, frame, stride: layout.strides[act.player], width, weight: pass.weight, slip) { _, reach in reach }
         }
     }
 
@@ -133,8 +132,8 @@ final class Walker {
     }
 
     private func up(_ layout: Layout, _ frame: Frame, inside: Int, all: Int, block: Int, _ pass: Equilibrium.Pass) {
-        let table = (pass.learn ? game.regrets : game.sums)[layout.depth] + block * game.blockSize[layout.depth]
-        let stride = game.tableWidth(layout.depth, pass.player), width = frame.width
+        let table = (pass.learn ? layout.regrets : layout.sums) + block * layout.blockSize
+        let stride = layout.strides[pass.player], width = frame.width
         for act in layout.acts.reversed() {
             let children = frame.value + act.child * width, out = frame.value + act.slot * width
             if act.player != pass.player {
@@ -322,8 +321,8 @@ final class Walker {
     /// Takes the learner's values back to before the card.
     private func leave(_ row: Row, _ deal: Deal, _ card: Int, _ pass: Equilibrium.Pass, into out: Row) {
         if deal.isFull { return scatter(row, deal.hands[pass.player], pass, into: floats(out)) }
-        out.update(from: row, count: pass.learn ? deal.hands[pass.player].width : deal.hands[pass.player].full)
-        clear(out, deal, pass.player, card)
+        clear(row, deal, pass.player, card)
+        for v in 0..<(pass.learn ? deal.hands[pass.player].width : deal.hands[pass.player].full) { out[v] += row[v] }
     }
 
     /// Empties the hands that hold the card.
@@ -397,21 +396,26 @@ final class Walker {
         }
     }
 
+    /// Gauss-Legendre points: n of them average a product of up to 2n - 1 rivals exactly.
+    private static let points: [[(x: Float, weight: Float)]] = [
+        [(0.5, 1)],
+        [(0.211324865, 0.5), (0.788675135, 0.5)],
+        [(0.112701665, 0.277777778), (0.5, 0.444444444), (0.887298335, 0.277777778)],
+        [(0.069431844, 0.173927423), (0.330009478, 0.326072577), (0.669990522, 0.326072577), (0.930568156, 0.173927423)],
+        [(0.046910077, 0.118463443), (0.230765345, 0.239314335), (0.5, 0.284444444), (0.769234655, 0.239314335), (0.953089923, 0.118463443)],
+    ]
+
     /// Three or more players: every pot goes to the best hand among the players in it, and ties share it. Rivals' hands are taken to
     /// be independent of each other. A hand that ties with k rivals gets 1 / (k + 1), which is the average of x to the k for x from 0
     /// to 1, so the expected share is the average over x of the product of (chance to win + x * chance to tie) over the rivals.
     /// `weight` gets the chance that the rivals held anything at all.
     private func share(_ show: Layout.Show, _ width: Int, _ vectors: Int, into out: Row, _ weight: Row) {
-        // Gauss-Legendre points: exact for up to three rivals, and for nine.
-        let points: [(x: Float, weight: Float)] = show.rivals.count <= 3
-            ? [(0.211324865, 0.5), (0.788675135, 0.5)]
-            : [(0.046910077, 0.118463443), (0.230765345, 0.239314335), (0.5, 0.284444444), (0.769234655, 0.239314335), (0.953089923, 0.118463443)]
         let rivals = show.rivals.map { (all: all + $0 * width, won: won + $0 * width, notLost: notLost + $0 * width) }
         weight.update(repeating: Eight(repeating: 1), count: vectors)
         for rival in rivals { for v in 0..<vectors { weight[v] *= rival.all[v] } }
         for v in 0..<vectors { out[v] = weight[v] * -show.paid }
         for pot in show.pots {
-            for point in points {
+            for point in Self.points[pot.inside.count / 2] {
                 for v in 0..<vectors {
                     var part = Eight(repeating: pot.amount * point.weight)
                     for i in pot.inside { part *= rivals[i].won[v] + (rivals[i].notLost[v] - rivals[i].won[v]) * point.x }
@@ -434,8 +438,8 @@ final class Walker {
         gather(above.reach + slot * above.width, theirs, into: spare)
         (spare + frame.width).update(repeating: .zero, count: mine.full)
 
-        let start = block * game.blockSize[2]
-        let table = (pass.learn ? game.regrets : game.sums)[2] + start, sums = game.sums[2] + start
+        let start = block * layout.blockSize
+        let table = (pass.learn ? layout.regrets : layout.sums) + start, sums = layout.sums + start
         for player in 0..<2 { (small.reach + player * width).update(repeating: Eight(repeating: 1), count: width) }
         if pass.learn {
             // Four running totals per bucket, because neighbouring hands are often in the same one.
@@ -501,7 +505,7 @@ final class Walker {
     /// The same river when the learner picks the best move with every single hand, to measure how much the shared strategies give away.
     private func perfectRiver(_ layout: Layout, _ above: Frame, _ slot: Int, _ deal: Deal, block: Int, _ pass: Equilibrium.Pass, into out: UnsafeMutablePointer<Float>) {
         let p = pass.player, o = 1 - p, theirs = deal.hands[o]
-        let table = game.sums[2] + block * game.blockSize[2]
+        let table = layout.sums + block * layout.blockSize
         (small.reach + o * small.width).update(repeating: Eight(repeating: 1), count: small.width)
         for act in layout.acts where act.player == o {
             move(act, table + act.table, nil, small, stride: small.width, small.width, weight: 0, 0) { _, reach in reach }

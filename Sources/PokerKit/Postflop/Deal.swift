@@ -33,7 +33,8 @@ enum Combos {
 }
 
 /// What every player can hold on one board, in the order the loops read it, and what they need to compare hands fast.
-final class Deal {
+/// Never changes once it is made.
+final class Deal: @unchecked Sendable {
     struct Hands {
         /// Hands inside the range come first and fill `width` vectors. Hands outside it follow and end at `full` vectors.
         var count = 0

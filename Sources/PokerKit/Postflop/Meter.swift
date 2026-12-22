@@ -194,7 +194,6 @@ struct Meter {
 /// Zeroed memory that is freed in one go.
 final class Arena {
     private var blocks: [UnsafeMutableRawPointer] = []
-    private(set) var bytes = 0
 
     func take<T>(_ type: T.Type, _ count: Int) -> UnsafeMutablePointer<T> {
         let size = max(1, count) * MemoryLayout<T>.stride
@@ -203,7 +202,6 @@ final class Arena {
         precondition(block != MAP_FAILED, "out of memory")
         blocks.append(block)
         sizes.append(size)
-        bytes += size
         return block.bindMemory(to: type, capacity: count)
     }
 

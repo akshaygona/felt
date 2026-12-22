@@ -1,10 +1,13 @@
 import Dispatch
 import Foundation
+import os
 
 /// Finds an equilibrium of one betting tree by counterfactual regret minimisation over whole ranges: the players take turns
 /// learning how much better every move would have done, for all their hands at once, against how the others play now.
 /// The average of the strategies they play along the way is what converges.
-final class Equilibrium {
+///
+/// Unchecked because tasks that run at the same time write to different blocks of the same memory.
+final class Equilibrium: @unchecked Sendable {
     /// How one sweep over the tree is done.
     struct Pass {
         /// The player whose values are worked out.
@@ -41,19 +44,11 @@ final class Equilibrium {
     /// The full boards. Turn: by river card. Flop: by `pair`.
     private let boards: [Deal]
     private let arena: Arena
-    /// By depth: regrets and strategy sums, in blocks of `blockSize` vectors, one block for each card that can come next.
-    private(set) var regrets: [Row] = []
-    private(set) var sums: [Row] = []
-    private(set) var blockSize: [Int] = []
-    /// By depth and player: table rows are as wide as the longest list of hands the player has there.
-    private let widths: [[Int]]
     let frame: Frame
     private var walkers: [Walker] = []
     private var results: Row
     private var resultCount = 0
 
-    var bytes: Int { arena.bytes }
-    func tableWidth(_ depth: Int, _ player: Int) -> Int { widths[depth][player] }
 
     init(start: HandState, ranges given: [HandRange], path: [Move], menus: [BetMenu], buckets: Int = 64) {
         let tree = BetTree(start, path: path, menus: menus)
@@ -76,26 +71,27 @@ final class Equilibrium {
         let ranges = ranges, root = root, unseen = unseen
         switch street {
         case .turn:
-            boards = Self.parallel(unseen.count) { Deal(Combos.byStrength(board | Card(index: unseen[$0]).bit), isFull: true, ranges: ranges, parent: root) }
+            boards = Self.parallel(unseen.count) { i, _ in Deal(Combos.byStrength(board | Card(index: unseen[i]).bit), isFull: true, ranges: ranges, parent: root) }
         case .flop:
             let pairs = (1..<unseen.count).flatMap { b in (0..<b).map { Card(index: unseen[$0]).bit | Card(index: unseen[b]).bit } }
             let buckets = players == 2 ? buckets : 0
-            boards = Self.parallel(pairs.count) { Deal(Combos.byStrength(board | pairs[$0]), isFull: true, ranges: ranges, parent: root, buckets: buckets) }
+            boards = Self.parallel(pairs.count) { i, _ in Deal(Combos.byStrength(board | pairs[i]), isFull: true, ranges: ranges, parent: root, buckets: buckets) }
         default:
             boards = []
         }
 
         let first = root.hands.map(\.width)
-        widths = [first, street == .turn ? boards.reduce(first.map { _ in 0 }) { zip($0, $1.hands).map { max($0, $1.width) } } : first,
+        // Rows of a table are as wide as the longest list of hands the player has in that round.
+        let widths = [first, street == .turn ? boards.reduce(first.map { _ in 0 }) { zip($0, $1.hands).map { max($0, $1.width) } } : first,
                   first.map { _ in buckets / 8 }]
-        blockSize = [0, 0, 0]
+        var sizes = [0, 0, 0]
         var layouts: [Layout] = []
-        for round in tree.rounds { layouts.append(Layout(tree, round, widths: widths[round.depth], used: &blockSize[round.depth])) }
+        for round in tree.rounds { layouts.append(Layout(tree, round, widths: widths[round.depth], used: &sizes[round.depth])) }
         self.layouts = layouts
         for depth in 0..<3 {
-            let size = blockSize[depth] * (depth == 0 ? 1 : unseen.count)
-            regrets.append(arena.take(Eight.self, size))
-            sums.append(arena.take(Eight.self, size))
+            let size = sizes[depth] * (depth == 0 ? 1 : unseen.count)
+            let regrets = arena.take(Eight.self, size), sums = arena.take(Eight.self, size)
+            for layout in layouts where layout.depth == depth { (layout.regrets, layout.sums, layout.blockSize) = (regrets, sums, sizes[depth]) }
         }
 
         let later = layouts.filter { $0.depth > 0 }
@@ -129,12 +125,22 @@ final class Equilibrium {
         return clean.map { $0 / total }
     }
 
-    /// Fills a list on all cores.
-    private static func parallel<T>(_ count: Int, _ make: (Int) -> T) -> [T] {
+    /// Fills a list on all cores. Tasks are handed out one by one to numbered workers, and what they make must not depend on who does it.
+    private static func parallel<T>(_ count: Int, workers: Int = .max, _ make: @Sendable (_ task: Int, _ worker: Int) -> T) -> [T] {
         var list = [T?](repeating: nil, count: count)
+        let next = OSAllocatedUnfairLock(initialState: 0)
         list.withUnsafeMutableBufferPointer { list in
-            let list = list
-            DispatchQueue.concurrentPerform(iterations: count) { list[$0] = make($0) }
+            nonisolated(unsafe) let list = list
+            DispatchQueue.concurrentPerform(iterations: min(count, workers, ProcessInfo.processInfo.activeProcessorCount)) { worker in
+                while true {
+                    let task = next.withLock { next in
+                        next += 1
+                        return next - 1
+                    }
+                    if task >= count { return }
+                    list[task] = make(task, worker)
+                }
+            }
         }
         return list.map { $0! }
     }
@@ -149,27 +155,6 @@ final class Equilibrium {
     /// What the players hold in the round after a card.
     func after(_ card: Int) -> Deal { street == .turn ? boards[card] : root }
 
-    /// Runs `body` for every task on all cores. Results do not depend on which core does what.
-    private func parallel<T>(_ count: Int, _ body: (Int, Walker) -> T) -> [T] {
-        var list = [T?](repeating: nil, count: count)
-        let lock = NSLock()
-        var started = 0
-        list.withUnsafeMutableBufferPointer { list in
-            let list = list
-            DispatchQueue.concurrentPerform(iterations: min(count, walkers.count)) { worker in
-                while true {
-                    lock.lock()
-                    let task = started
-                    started += 1
-                    lock.unlock()
-                    if task >= count { return }
-                    list[task] = body(task, walkers[worker])
-                }
-            }
-        }
-        return list.map { $0! }
-    }
-
     // MARK: Sweeping
 
     /// Works out what every node of the current round is worth to one player, and leaves it in `frame.value`.
@@ -179,15 +164,17 @@ final class Equilibrium {
         walker.ends(layout, frame, root, pass)
         if !open.isEmpty, !root.isFull {
             let isMany = players > 2, size = open.count * width * (isMany ? 2 : 1), vectors = root.hands[pass.player].full
-            if resultCount < picks.count * size {
-                resultCount = picks.count * size
+            // Each stream adds up its own runouts, so the rounding does not depend on how many cores there are.
+            let streams = min(picks.count, isMany ? 16 : 49)
+            if resultCount < streams * size {
+                resultCount = streams * size
                 results = arena.take(Eight.self, resultCount)
             }
-            let results = results
-            _ = parallel(picks.count) { i, walker in
-                let rows = results + i * size
+            nonisolated(unsafe) let results = results
+            _ = Self.parallel(streams, workers: walkers.count) { s, worker in
+                let rows = results + s * size
                 rows.update(repeating: .zero, count: size)
-                walker.open(layout, self.frame, picks[i], pass, into: rows)
+                for i in stride(from: s, to: picks.count, by: streams) { self.walkers[worker].open(layout, self.frame, picks[i], pass, into: rows) }
             }
             // Two players' four cards leave 45 or 44 cards that can come next, whatever they are.
             let dealt = 52 - unseen.count
@@ -197,9 +184,9 @@ final class Equilibrium {
                 let row = frame.value + leaf.slot * width
                 for v in 0..<vectors {
                     var total = Eight.zero, weight = Eight.zero
-                    for task in 0..<picks.count { total += results[task * size + i * width + v] }
+                    for s in 0..<streams { total += results[s * size + i * width + v] }
                     if isMany {
-                        for task in 0..<picks.count { weight += results[task * size + (open.count + i) * width + v] }
+                        for s in 0..<streams { weight += results[s * size + (open.count + i) * width + v] }
                         row[v] = total / (weight + 1e-20)
                     } else {
                         row[v] = total * scale
@@ -253,7 +240,7 @@ struct Frame {
 
 /// A betting round the way the sweeps read it. A slot is a row of a `Frame`: `player` stands for what that player held when the
 /// round began, and `players + i` for the i-th node of the round.
-final class Layout {
+final class Layout: @unchecked Sendable {
     struct Act {
         var slot = 0, player = 0, child = 0, count = 0
         /// Where the player's reach before this move is, and where its strategy starts in a block.
@@ -303,6 +290,12 @@ final class Layout {
 
     let depth: Int
     let nodes: Int
+    /// Regrets and strategy sums of all rounds at this depth, in blocks of `blockSize` vectors: one for each card that can come next.
+    fileprivate(set) var regrets: Row!
+    fileprivate(set) var sums: Row!
+    fileprivate(set) var blockSize = 0
+    /// By player: from one move to the next in a table.
+    let strides: UnsafeMutableBufferPointer<Int>
     let players: [Int]
     let acts: UnsafeMutableBufferPointer<Act>
     // By the player that is learning. Looks with a showdown come first.
@@ -319,7 +312,11 @@ final class Layout {
     /// The slot with what `player` still holds at a node.
     func source(_ slot: Int, _ player: Int) -> Int { sources[(slot - looks.count) * looks.count + player] }
 
-    deinit { (looks + folds).forEach { $0.deallocate() }; acts.deallocate() }
+    deinit {
+        (looks + folds).forEach { $0.deallocate() }
+        acts.deallocate()
+        strides.deallocate()
+    }
 
     private static func keep<T>(_ list: [T]) -> UnsafeMutableBufferPointer<T> {
         let buffer = UnsafeMutableBufferPointer<T>.allocate(capacity: list.count)
@@ -331,6 +328,7 @@ final class Layout {
         let count = tree.seats.count, first = round.nodes.lowerBound
         depth = round.depth
         nodes = round.nodes.count
+        strides = Self.keep(widths)
         let players = tree.nodes[first].alive
         self.players = players
         var acts: [Act] = []
