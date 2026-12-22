@@ -52,6 +52,8 @@ public struct TableSetup: Codable, Identifiable, Hashable, Sendable {
     public var players: [Player]
     /// The player who is you.
     public var hero: UUID
+    /// The player who has the dealer button in the first hand. Nil means you.
+    public var button: UUID?
 
     public init(id: UUID = UUID(), name: String, chips: [Chip], smallBlind: Int, bigBlind: Int, ante: Int = 0,
                 players: [Player], hero: UUID) {
@@ -93,8 +95,10 @@ public struct Session: Codable, Identifiable, Hashable, Sendable {
     /// Nil for a result typed in afterwards.
     public var setup: TableSetup?
     public var hands: [Hand]
-    /// Each player's stack between hands, by player id.
+    /// Each player's stack between hands, by player id. Changes made during a hand count from the next one.
     public var stacks: [UUID: Int]
+    /// Players who are sitting out, by id.
+    public var away: Set<UUID>?
     /// The hand being played, saved after every tap so nothing is lost if the app closes.
     public var current: Hand?
 
