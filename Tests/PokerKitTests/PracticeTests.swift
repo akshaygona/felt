@@ -223,6 +223,30 @@ private func deal(_ seed: UInt64, players: Int = 6, depth: Int = 100, focus: Foc
         #expect(asked == nil && normal != nil)
     }
 
+    /// Playing rubbish once costs little, so the price alone would ask about every hand that folds.
+    @Test func foldsFarFromTheBorderAreRare() async throws {
+        let cheap: StrategySource = { hand in
+            guard let node = await Toy.solve(hand) else { return nil }
+            return NodeStrategy(seat: node.seat, moves: node.moves, frequency: node.frequency, ev: node.ev.map { $0.map { $0 < 0 ? -15 : $0 } })
+        }
+        let situation = try #require(Situation.all(players: 6).first { $0.topic == "Open from CO" })
+        let chart = try #require(await situation.chart(at: PracticeTable(), strategy: cheap))
+        var near = 0
+        for seed in 0..<100 {
+            let next = await Situation.next(from: [situation], at: PracticeTable(), memory: Memory([]), seed: UInt64(seed), strategy: cheap)
+            let cards = try #require(next).hand.heroCards
+            if chart.isBorder(Combo(cards[0], cards[1]).handClass) { near += 1 }
+        }
+        #expect(near > 75, "\(near) of 100 near the border")
+    }
+
+    @Test func aRivalThatSeemsWorthMoreIsNoise() async throws {
+        let hand = try await chart("BB vs BTN open").hand
+        func all(_ value: Float) -> [Float] { [Float](repeating: value, count: Combo.count) }
+        let node = NodeStrategy(seat: 2, moves: [.fold, .call, .raise(to: 1150)], frequency: [all(0), all(1), all(0)], ev: [all(0), all(103), all(111)])
+        #expect(RangeChart(hand: hand, node: node, range: .full).why(HandClass("KTo")!) == "KTo wins about 1.03bb as a call here and about the same as a 3-bet.")
+    }
+
     @Test func whyNamesTheBorder() async throws {
         let open = try await chart("Open from CO")
         let kings = HandClass.all.filter { $0.isSuited && $0.high == .king }.sorted { $0.low > $1.low }

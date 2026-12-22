@@ -133,6 +133,16 @@ public struct RangeChart: Sendable {
         return most > 0 ? Area(rawValue: shares.firstIndex(of: most)!) : nil
     }
 
+    /// Whether a hand next to this one in the grid is played differently.
+    func isBorder(_ square: HandClass) -> Bool {
+        let mine = area(square)
+        return [(0, 1), (0, -1), (1, 0), (-1, 0)].contains { down, right in
+            let row = square.row + down, column = square.column + right
+            guard 0..<13 ~= row, 0..<13 ~= column, let other = area(HandClass(index: row * 13 + column)) else { return false }
+            return other != mine
+        }
+    }
+
     /// One line on why a preflop hand is played the way it is, from the solver's numbers:
     /// "K9s wins about 0.1bb as an open here; K8s loses money."
     public func why(_ square: HandClass) -> String {
@@ -145,7 +155,9 @@ public struct RangeChart: Sendable {
         // For an open the question is whether to play at all. Everywhere else it is also how.
         let isOpen = area == .raise && hand.topic.hasPrefix("Open from")
         if area != .fold, !isOpen, let other = others.first, values[other.rawValue] > 0 {
-            return "\(square) wins about \(Int(value.rounded()).bb) as \(name(idea)) here and \(Int(values[other.rawValue].rounded()).bb) as \(name(other))."
+            // The solver plays the better move, so a rival that seems worth more is noise.
+            let rival = values[other.rawValue], worth = rival < value ? Int(rival.rounded()).bb : "about the same"
+            return "\(square) wins about \(Int(value.rounded()).bb) as \(name(idea)) here and \(worth) as \(name(other))."
         }
         let result = abs(value) < 2 ? "about breaks even" : "\(value > 0 ? "wins" : "loses") about \(Self.short(abs(value)))"
         // The nearest hand of the same family where the answer changes.

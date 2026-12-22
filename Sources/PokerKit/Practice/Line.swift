@@ -116,11 +116,13 @@ struct Line: Sendable {
         let state = hand.state
         let scale = Double(max(state.pot, 5 * state.bigBlind))
         let range = ranges[node.seat].without(state.board).weights
-        let question = hand.question("")
+        let question = hand.question(""), chart = RangeChart(hand: hand, node: node, range: ranges[node.seat])
         var weights = [Double](repeating: 0, count: Combo.count)
         for square in HandClass.all {
-            // Before the flop a square is one question, so AKo is asked no more often than AKs.
-            let worth = state.street == .preflop ? memory.weight(question + square.description) / Double(square.combos.count) : 1
+            // Before the flop a square is one question, so AKo is asked no more often than AKs. And rubbish costs little to
+            // play once, so the price alone does not make a hand worth asking: the answer has to change close by.
+            let worth = state.street == .preflop
+                ? memory.weight(question + square.description) / Double(square.combos.count) * (chart.isBorder(square) ? 1 : 0.03) : 1
             for c in square.combos where range[c] > 0 { weights[c] = Double(range[c]) * worth * node.interest(c, scale: scale) }
         }
         return weights.pick(using: &random).map { Combo.all[$0] }
