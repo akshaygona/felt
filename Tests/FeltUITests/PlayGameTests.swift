@@ -6,19 +6,6 @@ import Testing
 private func cards(_ text: String) -> [Card] { text.split(separator: " ").map { Card($0)! } }
 
 extension Game {
-    /// Plays "f" fold, "k" check, "c" call, "r300" raise to $3, or picks cards such as "As Kd".
-    fileprivate func run(_ script: String) {
-        for step in script.split(separator: ",") {
-            switch step.first! {
-            case "f": play(.fold)
-            case "k": play(.check)
-            case "c": play(.call)
-            case "r": play(.raise(to: Int(step.dropFirst())!))
-            default: for card in cards(String(step)) { pick(card.suit); pick(card.rank) }
-            }
-        }
-    }
-
     fileprivate var chips: [Int] { setup.players.map { session.chips($0.id) } }
     fileprivate var dealer: String { hand.seats[hand.button].name }
 }

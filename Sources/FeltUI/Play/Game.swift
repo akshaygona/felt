@@ -236,6 +236,9 @@ final class Game: Identifiable {
     /// Players who need chips, or have to leave, before the next hand.
     var busted: [Player] { setup.players.filter { session.chips($0.id) == 0 && !session.isAway($0.id) } }
 
+    /// Me and at least one more player have chips for another hand.
+    var canGoOn: Bool { Self.deal(filed, button: nextButton) != nil }
+
     /// Files the finished hand and deals the next one.
     func next() {
         guard step == .over, busted.isEmpty else { return }
