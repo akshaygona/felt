@@ -101,7 +101,10 @@ final class PlayTests: XCTestCase {
         shot(name + " graded")
     }
 
-    @MainActor private func goBack() { app.navigationBars.buttons.firstMatch.tap() }
+    /// Taps the place and not the button, because a drill that moves on right now replaces the button.
+    @MainActor private func goBack() {
+        app.navigationBars.buttons.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    }
 
     /// The largest text size most people use must not cut anything off. The pictures are for a person to look at.
     @MainActor func testLargeText() {
