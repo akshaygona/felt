@@ -78,10 +78,15 @@ public actor Advisor {
     private static let doubt: Float = 0.005
 
     private let effort: Effort
+    private let amount: @Sendable (Int) -> String
     /// Solved betting rounds of the current hand, by street.
     private var solved: [Street: Round] = [:]
 
-    public init(effort: Effort = .full) { self.effort = effort }
+    /// `amount` writes the money in the reasons, in dollars unless told otherwise.
+    public init(effort: Effort = .full, amount: @escaping @Sendable (Int) -> String = { $0.money }) {
+        self.effort = effort
+        self.amount = amount
+    }
 
     /// The best move for the hero, first quickly and then refined. Finishes at once when it is not the hero's turn.
     /// Stop reading the stream to cancel the work.
@@ -118,7 +123,7 @@ public actor Advisor {
                 let path = Array(round.path.prefix(i))
                 guard let node = solution.node(path) else { return graded }
                 if node.seat == hand.hero {
-                    let advice = Self.advice(hand: hand, state: state, node: node, solution: solution, path: path, ranges: ranges, isFinal: true)
+                    let advice = Self.advice(hand: hand, state: state, node: node, solution: solution, path: path, ranges: ranges, isFinal: true, amount: amount)
                     graded.append(GradedMove(id: event, move: move, advice: advice, loss: advice.loss(move)))
                 }
                 Self.narrow(&ranges, by: move, at: node)
@@ -142,7 +147,7 @@ public actor Advisor {
                 Self.narrow(&now, by: move, at: node)
             }
             return solution.node(last.path).map {
-                Self.advice(hand: hand, state: state, node: $0, solution: solution, path: last.path, ranges: now, isFinal: isFinal)
+                Self.advice(hand: hand, state: state, node: $0, solution: solution, path: last.path, ranges: now, isFinal: isFinal, amount: amount)
             }
         }
 
@@ -204,7 +209,7 @@ public actor Advisor {
     }
 
     private static func advice(hand: Hand, state: HandState, node: NodeStrategy, solution: RoundSolution, path: [Move],
-                               ranges: [HandRange], isFinal: Bool) -> Advice {
+                               ranges: [HandRange], isFinal: Bool, amount: (Int) -> String) -> Advice {
         let hero = Combo(hand.heroCards[0], hand.heroCards[1])
         let options = node.moves.indices.map { m in
             Advice.Option(move: node.moves[m], frequency: Double(node.frequency[m][hero.index]), ev: Double(node.ev[m][hero.index]))
@@ -235,7 +240,7 @@ public actor Advisor {
             reasons.append("They should fold about \(percent(folds)). As a pure bluff it needs \(percent(Double(risk) / Double(risk + state.pot))).")
         }
         if let runnerUp, runnerUp.frequency > 0.2 {
-            reasons.append("It is close: perfect play mixes this with \(state.describe(runnerUp.move).lowercasedFirst) \(percent(runnerUp.frequency)) of the time.")
+            reasons.append("It is close: perfect play mixes this with \(state.describe(runnerUp.move, amount: amount).lowercasedFirst) \(percent(runnerUp.frequency)) of the time.")
         }
         return Advice(options: options, equity: share, price: price, pot: state.pot, bigBlind: state.bigBlind, reasons: reasons, node: node, ranges: ranges,
                       isEstimate: solution.isEstimate, isFinal: isFinal)

@@ -81,15 +81,16 @@ extension NodeStrategy {
 
 extension HandState {
     /// "Fold", "Call $5", "Bet $12", "Raise to $12", "All-in $84", for the seat whose turn it is.
-    public func describe(_ move: Move) -> String {
+    /// `amount` writes the money, in dollars unless told otherwise.
+    public func describe(_ move: Move, amount: (Int) -> String = { $0.money }) -> String {
         guard let seat = actor else { return "" }
         switch move {
         case .fold: return "Fold"
         case .check: return "Check"
-        case .call: return toCall(seat) == stacks[seat] ? "Call all-in \(toCall(seat).money)" : "Call \(toCall(seat).money)"
+        case .call: return toCall(seat) == stacks[seat] ? "Call all-in \(amount(toCall(seat)))" : "Call \(amount(toCall(seat)))"
         case .raise(let total):
-            if total >= bets[seat] + stacks[seat] { return "All-in \(total.money)" }
-            return toMatch == 0 ? "Bet \(total.money)" : "Raise to \(total.money)"
+            if total >= bets[seat] + stacks[seat] { return "All-in \(amount(total))" }
+            return toMatch == 0 ? "Bet \(amount(total))" : "Raise to \(amount(total))"
         }
     }
 }
