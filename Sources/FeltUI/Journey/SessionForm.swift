@@ -3,8 +3,8 @@ import SwiftUI
 
 /// Adds a session by hand, or changes one.
 struct SessionForm: View {
-    /// Nil when it is a new one.
-    private let session: Session?
+    /// Nil while it is a new one.
+    @State private var session: Session?
     private let original: SessionDraft
     @State private var draft: SessionDraft
     @State private var isAddingRebuy = false
@@ -18,7 +18,7 @@ struct SessionForm: View {
     init(after last: Session?) { self.init(nil, SessionDraft(after: last)) }
 
     private init(_ session: Session?, _ draft: SessionDraft) {
-        self.session = session
+        _session = State(initialValue: session)
         original = draft
         _draft = State(initialValue: draft)
     }
@@ -88,6 +88,7 @@ struct SessionForm: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Save", action: save).disabled(draft.applied(to: session) == nil) }
             }
             .interactiveDismissDisabled(draft != original)
+            .reportsProblems(of: store)
             .alert("Add a rebuy", isPresented: $isAddingRebuy) {
                 TextField("Amount", text: $rebuy).decimalPad()
                 Button("Cancel", role: .cancel) {}
@@ -114,6 +115,8 @@ struct SessionForm: View {
         // The stored session can be newer than the one this form was opened with.
         guard let saved = draft.applied(to: store.sessions.first { $0.id == session?.id }) else { return }
         store.save(saved)
-        dismiss()
+        session = saved
+        // When the file could not be written the form stays, with everything that was typed.
+        if store.problem == nil { dismiss() }
     }
 }
