@@ -42,6 +42,8 @@ struct SessionForm: View {
                         } footer: {
                             if let net = draft.net {
                                 Text("Result \(net.signedMoney)").figure(.headline).foregroundStyle(net.tone).accessibilityLabel("You \(net.spokenResult)")
+                            } else if draft.moneyOut.isEmpty {
+                                Text("Type 0 if nothing was left.").foregroundStyle(Color.dim)
                             }
                         }
                     }

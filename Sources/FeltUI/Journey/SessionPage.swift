@@ -70,9 +70,9 @@ private struct StackPart: View {
     var body: some View {
         let last = hands[hands.count - 1]
         let stacks = hands.map { $0.seats[$0.hero].stack } + (last.net.map { [last.seats[last.hero].stack + $0[last.hero]] } ?? [])
-        let place = touched.flatMap { stacks.indices.contains($0) ? $0 : nil }
+        let place = touched.flatMap { stacks.indices.contains($0) ? $0 : nil } ?? stacks.count - 1
         VStack(alignment: .leading, spacing: 8) {
-            Stat(value: stacks[place ?? stacks.count - 1].money, label: place.map { $0 == 0 ? "My stack at the start" : "My stack after hand \($0)" } ?? "My stack at the end")
+            Stat(value: stacks[place].money, label: place == 0 ? "My stack at the start" : "My stack after hand \(place)")
             TrendLine(title: "My stack, hand by hand", points: stacks.enumerated().map { .init(id: $0, value: Double($1) / 100, name: $0 == 0 ? "Start" : "After hand \($0)", spoken: $1.money) },
                       touched: $touched, ends: ["Start", "Hand \(hands.count)"], label: { Int(($0 * 100).rounded()).money })
                 .frame(height: 130)

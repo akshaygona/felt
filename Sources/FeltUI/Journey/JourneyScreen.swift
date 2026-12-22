@@ -291,6 +291,7 @@ extension Snapshots {
             shot("year-whole", size: CGSize(width: 393, height: 2300)) { JourneyScreen(today: Samples.today) },
             shot("session", size: CGSize(width: 393, height: 1200)) { NavigationStack { SessionPage(id: Samples.recorded.id) } },
             shot("session-typed") { NavigationStack { SessionPage(id: Samples.typed.id) } },
+            shot("session-running") { NavigationStack { SessionPage(id: Samples.year.sessions[0].id) } },
             shot("add") { SessionForm(after: Samples.typed) },
             shot("edit") { SessionForm(session: Samples.typed) },
             shot("hand", wait: 3) { HandPage(hand: Samples.hand, number: 23, step: 10) },
