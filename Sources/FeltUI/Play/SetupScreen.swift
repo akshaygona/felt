@@ -71,7 +71,7 @@ struct SetupScreen: View {
                 Label(problem, systemImage: "exclamationmark.circle.fill").font(.subheadline.weight(.semibold)).foregroundStyle(Color.brass)
             }
             HStack(spacing: 10) {
-                Button(isSaved ? "Saved" : "Save preset") { store.save(named) }.buttonStyle(BigButton()).disabled(isSaved || setup.problem != nil)
+                Button(isSaved ? "Saved" : "Save preset") { setup = named; store.save(setup) }.buttonStyle(BigButton()).disabled(isSaved || setup.problem != nil)
                 Button("Start game") { start(named) }.buttonStyle(BigButton(color: .brass, ink: .page)).disabled(setup.problem != nil)
             }
         }

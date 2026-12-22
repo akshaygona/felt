@@ -37,7 +37,7 @@ struct PlayScreen: View {
             .navigationTitle("Play")
             .navigationDestination(item: $editing) { setup in SetupScreen(setup: setup, start: start) }
         }
-        .cover(item: $game) { GameScreen(game: $0).preferredColorScheme(.dark) }
+        .cover(item: $game) { GameScreen(game: $0).reportsProblems(of: store).preferredColorScheme(.dark) }
     }
 
     private func card(_ setup: TableSetup, label: String? = nil, isMain: Bool = false) -> some View {
@@ -175,7 +175,7 @@ extension Snapshots {
             shot("mine-thinking", wait: 0) { GameScreen(game: game("As Ks,f,r300")) },
             shot("mine-preflop", wait: 3) { GameScreen(game: game("As Ks,f,r300")) },
             shot("mine-flop", wait: 3) { GameScreen(game: game(headsUp)) },
-            shot("mine-estimate", wait: 3) { GameScreen(game: game(flop + ",Ah 7c 2s,k,r600")) },
+            shot("mine-estimate", wait: 3) { GameScreen(game: game(flop + ",Ah 7c 2s,k,k")) },
             shot("mine-record-only") { GameScreen(game: game("As Ks,f,r300", timing: .off)) },
             shot("answer", wait: 3) { GameScreen(game: game("As Ks,f,r300,c", timing: .afterChoice)) },
             shot("ranges", wait: 3) { RangesShot(game: game(headsUp)) },

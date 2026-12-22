@@ -67,6 +67,8 @@ final class Game: Identifiable {
         }
     }
 
+    /// The session before each change of the players since the hand ended, so undo can take those back.
+    private var fixes: [Session] = []
     private let store: Store
     private let advisor: Advisor
     private var work: Task<Void, Never>?
@@ -185,14 +187,16 @@ final class Game: Identifiable {
         changed()
     }
 
-    /// A tap on the table. Before the first card it moves the dealer button, and later it plays everyone before that
+    /// A tap on the table. Until I have my cards it moves the dealer button, and later it plays everyone before that
     /// seat: they fold to a bet and check when there is none. It stops at my turn, which is mine to decide.
     @discardableResult
     func tap(_ seat: Int) -> Bool {
         if chosen != nil { proceed() }
-        if step == .cards, hand.events.isEmpty {
+        if hand.heroCards.isEmpty {
+            let picked = (picks, slot, suit)
             session.current = Self.deal(session, button: hand.seats[seat].id) ?? hand
             changed()
+            (picks, slot, suit) = picked
             return false
         }
         guard case .act = step else { return false }
@@ -216,6 +220,7 @@ final class Game: Identifiable {
         if chosen != nil { proceed() }
         isSkipping = true
         suit = nil
+        picks = []
     }
 
     /// The pot that needs a winner next, with a name when there is more than one to win.
@@ -296,6 +301,10 @@ final class Game: Identifiable {
     /// Takes back the last tap that did something, all the way into the hands before this one.
     func undo() {
         if suit != nil { return suit = nil }
+        if let before = fixes.popLast() {
+            session = before
+            return store.save(session)
+        }
         if picks.contains(nil), let last = picks.lastIndex(where: { $0 != nil }) {
             picks[last] = nil
             slot = last
@@ -303,7 +312,8 @@ final class Game: Identifiable {
         }
         var again: [Card] = []
         chosen = nil
-        if showing != nil {
+        if let seat = showing {
+            if !picks.contains(nil) { session.current!.cards[seat] = picks.compactMap { $0 } }
             showing = nil
         } else if hand.winners == nil, !awarded.isEmpty || isSkipping {
             isSkipping = isSkipping && !awarded.isEmpty
@@ -332,12 +342,14 @@ final class Game: Identifiable {
     /// One tap for a player who is out of chips: the same buy-in again.
     func rebuy(_ id: UUID) {
         guard let buyIn = setup.players.first(where: { $0.id == id })?.stack else { return }
+        fixes.append(session)
         session.stacks[id, default: 0] += buyIn
         if id == setup.hero { session.moneyIn += buyIn }
         store.save(session)
     }
 
     func remove(_ id: UUID) {
+        fixes.append(session)
         session.setup!.players.removeAll { $0.id == id }
         session.stacks[id] = nil
         store.save(session)
@@ -346,6 +358,7 @@ final class Game: Identifiable {
     /// Takes over the Players sheet, where each `stack` is what the player has now. A hand nobody has acted in is dealt
     /// again; otherwise the changes wait for the next one.
     func change(_ players: [Player], away: Set<UUID>, bought: Int = 0) {
+        if step == .over { fixes.append(session) }
         for player in players { session.stacks[player.id, default: 0] += player.stack - session.chips(player.id) }
         session.stacks = session.stacks.filter { id, _ in players.contains { $0.id == id } }
         let buyIns = Dictionary(uniqueKeysWithValues: setup.players.map { ($0.id, $0.stack) })
@@ -367,7 +380,7 @@ final class Game: Identifiable {
     func end(title: String, notes: String, moneyIn: Int, moneyOut: Int) {
         var done = hand.events.isEmpty ? session : filed
         done.current = nil
-        done.title = title
+        if !title.trimmingCharacters(in: .whitespaces).isEmpty { done.title = title }
         done.notes = notes
         done.moneyIn = moneyIn
         done.moneyOut = moneyOut
@@ -391,6 +404,7 @@ final class Game: Identifiable {
         picks = [Card?](repeating: nil, count: count)
         slot = 0
         suit = nil
+        fixes = []
         taps += 1
         store.save(session)
         think()

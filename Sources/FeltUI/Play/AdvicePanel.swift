@@ -15,16 +15,7 @@ struct AdvicePanel: View {
     var body: some View {
         VStack(spacing: 8) {
             answer
-            HStack(spacing: 6) {
-                if advice?.isEstimate == true {
-                    (Text("Estimate. ").foregroundStyle(Color.brass) + Text("With three or more players nobody knows exactly."))
-                } else {
-                    Text("How often perfect play does each")
-                }
-                Spacer(minLength: 0)
-                if advice?.isFinal == false { ProgressView().controlSize(.mini).accessibilityLabel("Still improving") }
-            }
-            .font(.footnote.weight(.medium)).foregroundStyle(Color.dim).lineLimit(1).minimumScaleFactor(0.7)
+            OptionsCaption(advice: advice)
             options
             ScrollView {
                 if let advice { Why(advice: advice, showRanges: showRanges).padding(.top, 6) }
@@ -91,6 +82,24 @@ struct AdvicePanel: View {
             }
         }
         .buttonStyle(OptionKey())
+    }
+}
+
+/// What the percentages below it are, and whether they are solved or estimated.
+private struct OptionsCaption: View {
+    let advice: Advice?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if advice?.isEstimate == true {
+                Text("Estimate. ").foregroundStyle(Color.brass) + Text("With three or more players nobody knows exactly.")
+            } else {
+                Text("How often perfect play does each")
+            }
+            Spacer(minLength: 0)
+            if advice?.isFinal == false { ProgressView().controlSize(.mini).accessibilityLabel("Still improving") }
+        }
+        .font(.footnote.weight(.medium)).foregroundStyle(Color.dim).lineLimit(1).minimumScaleFactor(0.7)
     }
 }
 
@@ -166,6 +175,7 @@ struct Verdicted: View {
                 tile(verdict == .best ? "You chose, and it is best" : "You chose", move)
                 if verdict != .best { tile("Best", advice.best.move) }
             }
+            OptionsCaption(advice: advice)
             MoveBars(node: advice.node, combo: combo, state: state, picked: move)
             Why(advice: advice, showRanges: showRanges)
         }

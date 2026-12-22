@@ -75,6 +75,9 @@ extension Game {
         #expect(game.step == .over && game.hand.winners == [[0, 2]])
         game.undo()
         game.show(2)
+        game.undo()
+        #expect(game.step == .showdown && game.hand.cards[2] == cards("Ac Kh"))
+        game.show(2)
         game.redo(1)
         game.run("Ad")
         #expect(game.hand.winners == [[2]] && game.hand.cards[2] == cards("Ac Ad"))
@@ -110,9 +113,11 @@ extension Game {
 
     @Test func tappingASeatPlaysEveryoneBeforeIt() throws {
         let game = try game([Int](repeating: 100_00, count: 6), button: 2)  // P3 and P4 post, P5 acts first, then me
-        #expect(game.tap(4) == false && game.dealer == "P4")  // before the first card it moves the button
+        game.run("As")
+        #expect(game.tap(4) == false && game.dealer == "P4")  // until I have my cards it moves the button
         game.tap(2)
-        game.run("As Kd")
+        #expect(game.picks == [Card("As")!, nil])
+        game.run("Kd")
         #expect(game.step == .act(5))
         #expect(game.tap(2) && game.step == .act(0))  // it stops at my turn
         #expect(game.hand.events == [.move(.fold)])
@@ -150,6 +155,11 @@ extension Game {
         #expect(game.busted.map(\.name) == ["Me", "P2"])
         game.next()
         #expect(game.step == .over)  // not before that is settled
+        game.remove(game.busted[1].id)
+        game.rebuy(game.setup.hero)
+        game.undo()
+        game.undo()  // both were slips of the finger
+        #expect(game.session.moneyIn == 100_00 && game.busted.count == 2 && game.step == .over)
         game.rebuy(game.setup.hero)
         game.remove(game.busted[0].id)
         #expect(game.session.moneyIn == 200_00 && game.busted.isEmpty)
@@ -205,6 +215,9 @@ extension Game {
         game.change(players, away: [], bought: 40_00)
         #expect(game.chips == [137_00, 150_00, 99_00] && game.session.moneyIn == 140_00)
         game.run("f,f")
+        game.change(Array(game.setup.players.prefix(2)), away: [])
+        game.undo()
+        #expect(game.chips == [141_50, 150_00, 99_00] && game.step == .over)  // the players come back, and the hand stays
         game.next()
         #expect(game.hand.seats.map(\.stack) == [141_50, 150_00, 99_00] && game.hand.seats[1].name == "Sam")
         #expect(game.setup.players.map(\.stack) == [100_00, 100_00, 100_00])  // the buy-ins are remembered
@@ -273,6 +286,8 @@ extension Game {
         game.undo()
         #expect(game.step == .act(0) && game.chosen == nil && game.hand.events.isEmpty)
         game.run("c")
+        try await wait { game.advice?.isFinal == true }
+        #expect(game.advice?.options.contains { $0.move == .call } == true)
         game.proceed()
         #expect(game.step == .act(1) && game.advice == nil)
     }
