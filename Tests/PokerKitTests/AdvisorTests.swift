@@ -96,6 +96,13 @@ func hand(_ hole: String, players: Int = 6, button: Int = 0, stack: Int = 100_00
         #expect(!advice.reasons.isEmpty)
     }
 
+    /// The solve of an open leaves out what follows a fold. After undo it must not pass for an answer to that fold.
+    @Test func anOpenTakenBackAndFoldedStillGetsAnAnswer() async throws {
+        let advisor = Advisor(effort: .quick)
+        #expect(await advisor.strategy(for: try hand("As Kd", players: 3, button: 2, "r400")) != nil)
+        #expect(await advisor.strategy(for: try hand("As Kd", players: 3, button: 2, "f"))?.seat == 0)
+    }
+
     @Test func reviewGradesEveryHeroDecision() async throws {
         let played = try hand("As Ah", button: 0, "f,f,f,r250,f,c,Kh 7c 2s,k,r300,c,2d,k,k,3c,k,k")
         let graded = await Advisor(effort: .quick).review(played)

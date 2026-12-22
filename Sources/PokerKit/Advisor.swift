@@ -106,8 +106,11 @@ public actor Advisor {
 
         func covers(_ path: [Move]) -> Bool {
             if path == spot.path { return true }
-            guard let solution else { return false }
-            return path.indices.allSatisfy { solution.node(Array(path.prefix($0)))?.moves.contains(path[$0]) == true }
+            guard let solution, path.indices.allSatisfy({ solution.node(Array(path.prefix($0)))?.moves.contains(path[$0]) == true }) else { return false }
+            // The solver leaves out what cannot matter after the moves really made, so a line it knows may still end too early.
+            var state = spot.start
+            for move in path { try? state.play(move) }
+            return state.actor == nil || solution.node(path) != nil
         }
     }
 

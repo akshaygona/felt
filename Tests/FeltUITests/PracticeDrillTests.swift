@@ -84,14 +84,20 @@ import Testing
     }
 
     @Test func aQuizNeverContradictsItsChart() async throws {
-        let table = PracticeTable(), all = Situation.all(players: 6), situations = all.filter { $0.kind == .open || $0.kind == .versusOpen }
+        let table = PracticeTable(players: 5), all = Situation.all(players: 5), situations = all.filter { $0.kind != .limpers }
+        // A missed hand can be the first thing asked at a new table. It starts in the middle, but counts on the same chart.
+        var missed = table.hand(hero: 2)
+        missed.cards[2] = [Card("As")!, Card("5s")!]
+        for move in [Move.fold, .fold, .raise(to: 250), .fold] { try missed.play(move) }
+        let first = try #require(await Coach.advice(for: missed)).node
         var charts: [String: RangeChart] = [:]
         for situation in situations { charts[situation.topic] = await situation.chart(at: table, strategy: Coach.strategy) }
+        #expect(try #require(charts[missed.topic]).node.frequency == first.frequency)
         // The solver never plans this limp, so it is solved apart. That must not change what the others say.
         let limp = try #require(all.first { $0.kind == .limpers })
         _ = try #require(await limp.chart(at: table, strategy: Coach.strategy))
         let drill = PreflopDrill(seed: 9)
-        await drill.start(PreflopDrill.Setup(situations: situations), store: store)
+        await drill.start(PreflopDrill.Setup(table: table, situations: situations), store: store)
         for _ in 0..<12 {
             let question = try #require(drill.question), chart = try #require(charts[question.hand.topic], "\(question.hand.topic)")
             let combo = Combo(question.hand.heroCards[0], question.hand.heroCards[1]).index

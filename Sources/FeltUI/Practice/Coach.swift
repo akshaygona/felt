@@ -9,15 +9,18 @@ enum Coach {
 
     /// The solver plans no limps, except from the small blind, so it solves the table again when somebody limps.
     /// Kept apart, or that answer would take the place of the one the charts are read from.
-    private static func advisor(for hand: Hand) -> Advisor {
+    private static func advisor(for hand: Hand) async -> Advisor {
         let folds = hand.events.prefix { $0 == .move(.fold) }.count
-        return hand.events.dropFirst(folds).first == .move(.call) && folds < hand.seats.count - 2 ? limped : planned
+        if hand.events.dropFirst(folds).first == .move(.call) && folds < hand.seats.count - 2 { return limped }
+        // The whole table first. Solved from the middle of a hand, the same chart comes out a little different.
+        await planned.strategy(for: PracticeTable(players: hand.seats.count, depth: hand.seats[0].stack / hand.bigBlind).hand())
+        return planned
     }
 
     /// The finished advice for the hero's decision. Nil when the work was cancelled.
     static func advice(for hand: Hand) async -> Advice? {
         var last: Advice?
-        for await advice in advisor(for: hand).advice(for: hand) { last = advice }
+        for await advice in await advisor(for: hand).advice(for: hand) { last = advice }
         return last?.isFinal == true ? last : nil
     }
 }
