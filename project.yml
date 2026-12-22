@@ -5,7 +5,8 @@ options:
   deploymentTarget:
     iOS: "17.0"
 settings:
-  SWIFT_VERSION: "6.0"
+  # Package.swift says why not 6.
+  SWIFT_VERSION: "5.0"
 packages:
   Felt:
     path: .

@@ -16,6 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: swift test -c release -Xswiftc -enable-testing
+      # With this check in the screens, the app stops at random during animations. Package.swift says why.
+      - run: "! nm -u .build/release/FeltUI.build/*.o | grep swift_task_isCurrentExecutor"
 
   screens:
     name: UI tests

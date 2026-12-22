@@ -494,7 +494,7 @@ extension TableSetup {
 extension Int {
     /// Reads typed money as cents: "12", "0.25", "12.5", "$1,250.50". Nil when it is not an amount.
     init?(dollars text: String) {
-        let amount = /\$?([0-9]{1,3}(?:,[0-9]{3}){1,2}|[0-9]{0,7})(?:[.,]([0-9]{0,2}))?/
+        let amount = #/\$?([0-9]{1,3}(?:,[0-9]{3}){1,2}|[0-9]{0,7})(?:[.,]([0-9]{0,2}))?/#
         guard let match = text.filter({ !$0.isWhitespace }).wholeMatch(of: amount) else { return nil }
         let whole = match.1.filter { $0 != "," }, cents = match.2 ?? ""
         if whole.isEmpty, cents.isEmpty { return nil }
