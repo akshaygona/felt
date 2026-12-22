@@ -151,11 +151,11 @@ private struct Clock {
         draft.moneyOut = "0"
         #expect(draft.net == -150_50)
         let new = try #require(draft.applied(to: nil))
-        #expect(new.title == "Poker game" && new.length == 3 * 3600 && !new.isRunning)
+        #expect(new.title == "Poker game" && new.length == 10_800 && !new.isRunning)
         store.save(new)
 
         draft = SessionDraft(try #require(store.sessions.first))
-        #expect(draft.moneyIn == "150.50" && draft.length == 3 * 3600)
+        #expect(draft.moneyIn == "150.50" && draft.length == 10_800)
         draft.title = "Kitchen table"
         draft.moneyOut = "200"
         store.save(try #require(draft.applied(to: store.sessions[0])))

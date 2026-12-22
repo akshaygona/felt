@@ -103,9 +103,10 @@ struct HandPage: View {
                 Text("You had no decision in this hand.").font(.body).foregroundStyle(Color.dim)
             } else {
                 if !isGrading {
-                    let lost = grades.values.reduce(0) { $0 + $1.loss }
-                    Text("\(grades.values.count { $0.advice.verdict($0.move).isRight }) of \(decisions.count) right"
-                        + (lost >= 0.5 ? ", \(Int(lost.rounded()).money) given up" : ""))
+                    let right = grades.values.count { $0.advice.verdict($0.move).isRight }
+                    let lost: Double = grades.values.reduce(0) { $0 + $1.loss }
+                    let cost = lost >= 0.5 ? ", \(Int(lost.rounded()).money) given up" : ""
+                    Text("\(right) of \(decisions.count) right\(cost)")
                         .font(.subheadline).foregroundStyle(Color.dim)
                 }
                 ForEach(decisions, id: \.id) { decision in

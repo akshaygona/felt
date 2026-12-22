@@ -37,7 +37,10 @@ struct SessionPage: View {
     }
 
     private func summary(_ session: Session) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
+        let stats: [Stat?] = [Stat(value: session.moneyIn.money, label: "Money in"),
+                              session.moneyOut.map { Stat(value: $0.money, label: "Money out") },
+                              Totals([session]).perHour.map { Stat(value: $0.signedMoney, label: "Per hour", color: $0.tone) }]
+        return VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 4) {
                 if let net = session.net { BigResult(cents: net) } else {
                     Text(session.isRunning ? "Running" : "No result yet").font(.largeTitle.bold()).foregroundStyle(Color.brass)
@@ -46,9 +49,7 @@ struct SessionPage: View {
                 Text(session.facts.joined(separator: " · "))
             }
             .font(.subheadline).foregroundStyle(Color.dim)
-            StatRow(stats: [Stat(value: session.moneyIn.money, label: "Money in")]
-                + (session.moneyOut.map { [Stat(value: $0.money, label: "Money out")] } ?? [])
-                + (Totals([session]).perHour.map { [Stat(value: $0.signedMoney, label: "Per hour", color: $0.tone)] } ?? []))
+            StatRow(stats: stats.compactMap { $0 })
             if session.net == nil, !session.isRunning {
                 Button("Add the money out") { editing = session }.buttonStyle(BigButton(color: .brass, ink: .page))
             }
@@ -69,7 +70,8 @@ private struct StackPart: View {
 
     var body: some View {
         let last = hands[hands.count - 1]
-        let stacks = hands.map { $0.seats[$0.hero].stack } + (last.net.map { [last.seats[last.hero].stack + $0[last.hero]] } ?? [])
+        let final: [Int] = last.net.map { [last.seats[last.hero].stack + $0[last.hero]] } ?? []
+        let stacks: [Int] = hands.map { $0.seats[$0.hero].stack } + final
         let place = touched.flatMap { stacks.indices.contains($0) ? $0 : nil } ?? stacks.count - 1
         VStack(alignment: .leading, spacing: 8) {
             Stat(value: stacks[place].money, label: place == 0 ? "My stack at the start" : "My stack after hand \(place)")
