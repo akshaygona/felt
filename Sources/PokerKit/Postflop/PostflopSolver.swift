@@ -114,8 +114,9 @@ package enum PostflopSolver {
             }, worth)
         }
 
-        // When to start on an answer along the way, in seconds. The first then lands after about a quarter of a second.
-        var early = [0.15, 0.8]
+        // Answers along the way. After 12 rounds of learning the favourite gives up less than 1% of the pot, after 45 it hardly ever
+        // changes again. `from` keeps them apart, and a slow phone waits no longer than `to`. In seconds.
+        var early = [(rounds: 12, from: 0.15, to: 0.6), (rounds: 45, from: 0.5, to: 1.5)]
         var done = 0, reached: Double?
         while done < plan.iterations, !Task.isCancelled, Date().timeIntervalSince(clock) < plan.seconds {
             let old = Double(done)
@@ -130,7 +131,8 @@ package enum PostflopSolver {
                 reached = gap(nil)
                 if reached! < plan.target { break }
             }
-            if let progress, let next = early.first, done >= 4, Date().timeIntervalSince(clock) > next {
+            let passed = Date().timeIntervalSince(clock)
+            if let progress, let next = early.first, done >= 4, passed > (done >= next.rounds ? next.from : next.to) {
                 early.removeFirst()
                 let (solution, _) = answer(done)
                 if !Task.isCancelled { progress(solution) }

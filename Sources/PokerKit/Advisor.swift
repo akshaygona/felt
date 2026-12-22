@@ -31,7 +31,9 @@ public struct Advice: Sendable {
     /// False while the solver is still improving the answer.
     public let isFinal: Bool
 
-    public var best: Option { options.max { $0.frequency < $1.frequency }! }
+    /// The most frequent move, or the one that was on screen already while perfect play still makes it one time in ten: moves
+    /// it mixes are equally good, and the answer should not change under a finger.
+    public let best: Option
 
     /// Cents given up by choosing `move` instead of the best one. Never negative: moves that perfect play mixes are
     /// worth the same, apart from solver noise.
@@ -179,7 +181,7 @@ public actor Advisor {
         let state = hand.state
         guard state.actor == hand.hero, hand.heroCards.count == 2, let spot = await follow(hand), let round = await join(spot, isLive: true) else { return }
         defer { leave(round) }
-        var shown = 0
+        var shown = 0, best: Move?
         while !Task.isCancelled {
             guard round.version > shown, let solution = round.solution else { await change(); continue }
             shown = round.version
@@ -188,7 +190,9 @@ public actor Advisor {
                 if let node = solution.node(Array(spot.path.prefix(i))) { Self.narrow(&ranges, by: move, at: node) }
             }
             if let node = solution.node(spot.path) {
-                report(Self.advice(hand: hand, state: state, node: node, solution: solution, path: spot.path, ranges: ranges, isFinal: round.isFinal))
+                let advice = Self.advice(hand: hand, state: state, node: node, solution: solution, path: spot.path, ranges: ranges, isFinal: round.isFinal, shown: best)
+                best = advice.best.move
+                report(advice)
             }
             if round.isFinal { return }
         }
@@ -327,7 +331,7 @@ public actor Advisor {
     }
 
     private static func advice(hand: Hand, state: HandState, node: NodeStrategy, solution: RoundSolution, path: [Move],
-                               ranges: [HandRange], isFinal: Bool) -> Advice {
+                               ranges: [HandRange], isFinal: Bool, shown: Move? = nil) -> Advice {
         let hero = Combo(hand.heroCards[0], hand.heroCards[1])
         let options = node.moves.indices.map { m in
             Advice.Option(move: node.moves[m], frequency: Double(node.frequency[m][hero.index]), ev: Double(node.ev[m][hero.index]))
@@ -336,7 +340,7 @@ public actor Advisor {
         let share = equity(of: hero, against: others.map { ranges[$0] }, board: state.board)
         let toCall = state.toCall(hand.hero)
         let price = toCall > 0 ? Double(toCall) / Double(state.pot + toCall) : nil
-        let best = options.max { $0.frequency < $1.frequency }!
+        let best = options.first { $0.move == shown && $0.frequency >= 0.1 } ?? options.max { $0.frequency < $1.frequency }!
         let runnerUp = options.filter { $0.move != best.move }.max { $0.frequency < $1.frequency }
 
         var reasons = [Reading(hero, board: state.board).text + "."]
@@ -361,7 +365,7 @@ public actor Advisor {
             reasons.append("It is close: perfect play mixes this with \(state.describe(runnerUp.move).lowercasedFirst) \(percent(runnerUp.frequency)) of the time.")
         }
         return Advice(options: options, equity: share, price: price, pot: state.pot, bigBlind: state.bigBlind, reasons: reasons, node: node, ranges: ranges,
-                      isEstimate: solution.isEstimate, isFinal: isFinal)
+                      isEstimate: solution.isEstimate, isFinal: isFinal, best: best)
     }
 
     private static func percent(_ value: Double) -> String { "\(Int((value * 100).rounded()))%" }

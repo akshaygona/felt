@@ -72,7 +72,8 @@ func hand(_ hole: String, players: Int = 6, button: Int = 0, stack: Int = 100_00
         func verdict(losing cents: Double, pot: Int, frequency: Double = 0) -> Verdict {
             let node = NodeStrategy(seat: 0, moves: [], frequency: [], ev: [])
             let options = [Advice.Option(move: .fold, frequency: frequency, ev: 1_000 - cents), .init(move: .call, frequency: 1 - frequency, ev: 1_000)]
-            return Advice(options: options, equity: 0, price: nil, pot: pot, bigBlind: 100, reasons: [], node: node, ranges: [], isEstimate: false, isFinal: true)
+            return Advice(options: options, equity: 0, price: nil, pot: pot, bigBlind: 100, reasons: [], node: node, ranges: [],
+                          isEstimate: false, isFinal: true, best: options.max { $0.frequency < $1.frequency }!)
                 .verdict(.fold)
         }
         // Before the flop the pot is small, so the scale is five big blinds: 5, 15 and 40 cents at $1.
@@ -109,6 +110,10 @@ private final class SlowSolver: @unchecked Sendable {
     private let lock = NSLock()
     private var asked: [Street] = []
     private var isOpen = false
+    /// How often it plays the last move, at first and in the end. Nil: every move equally often.
+    private let raises: (first: Float, last: Float)?
+
+    init(raises: (Float, Float)? = nil) { self.raises = raises }
 
     func open() { lock.withLock { isOpen = true } }
     func count(_ street: Street) -> Int { lock.withLock { asked.count { $0 == street } } }
@@ -116,14 +121,14 @@ private final class SlowSolver: @unchecked Sendable {
     var advisor: Advisor {
         Advisor(effort: .quick) { spot, _, progress in
             self.lock.withLock { self.asked.append(spot.start.street) }
-            progress(self.answer(spot, worth: 1))
+            progress(self.answer(spot, worth: 1, raise: self.raises?.first))
             while !Task.isCancelled, !self.lock.withLock({ self.isOpen }) { usleep(1_000) }
-            return self.answer(spot, worth: 2)
+            return self.answer(spot, worth: 2, raise: self.raises?.last)
         }
     }
 
-    /// Folding, calling, the smallest raise and the moves really made, all equally often. Everything but folding is worth `worth`.
-    private func answer(_ spot: Spot, worth: Float) -> RoundSolution {
+    /// Folding, calling, the smallest raise and the moves really made. Everything but folding is worth `worth`.
+    private func answer(_ spot: Spot, worth: Float, raise: Float?) -> RoundSolution {
         RoundSolution(isEstimate: false) { path in
             var state = spot.start
             for move in path { guard (try? state.play(move)) != nil else { return nil } }
@@ -131,8 +136,10 @@ private final class SlowSolver: @unchecked Sendable {
             var moves: [Move] = state.toCall(seat) > 0 ? [.fold, .call] : [.check]
             if let least = state.raiseRange(seat)?.lowerBound { moves.append(.raise(to: least)) }
             if spot.path.count > path.count, !moves.contains(spot.path[path.count]) { moves.append(spot.path[path.count]) }
-            let even = [Float](repeating: 1 / Float(moves.count), count: Combo.count)
-            return NodeStrategy(seat: seat, moves: moves, frequency: moves.map { _ in even },
+            let often = moves.indices.map { m in
+                raise.map { m == moves.count - 1 ? $0 : (1 - $0) / Float(moves.count - 1) } ?? 1 / Float(moves.count)
+            }
+            return NodeStrategy(seat: seat, moves: moves, frequency: often.map { [Float](repeating: $0, count: Combo.count) },
                                 ev: moves.map { [Float](repeating: $0 == .fold ? 0 : worth, count: Combo.count) })
         }
     }
@@ -174,6 +181,18 @@ private final class SlowSolver: @unchecked Sendable {
         // Going back to a flop that was cut short solves it properly after all.
         _ = try await first(advisor, hand("As Ah", flop))
         #expect(solver.count(.flop) == 2)
+    }
+
+    @Test(arguments: [(0.3, true), (0.05, false)]) func theMoveOnScreenStaysWhileItIsGood(later: Float, stays: Bool) async throws {
+        let solver = SlowSolver(raises: (0.7, later))
+        var seen: [Advice] = []
+        for await advice in try solver.advisor.advice(for: hand("As Ah", flop)) {
+            seen.append(advice)
+            solver.open()
+        }
+        let first = try #require(seen.first), last = try #require(seen.last)
+        #expect(abs(first.best.frequency - 0.7) < 1e-6 && !first.isFinal && last.isFinal)
+        #expect((last.best.move == first.best.move) == stays)
     }
 
     @Test func twoHandsTakeTurns() async throws {
