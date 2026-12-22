@@ -99,7 +99,7 @@ package enum PostflopSolver {
             let all = picks(t, isAnswer: true)
             var worth: [Double] = []
             var strategies = [NodeStrategy?](repeating: nil, count: game.tree.moves.count)
-            for p in 0..<game.players {
+            for p in 0..<game.players where !Task.isCancelled {
                 worth.append(game.worth(p, best: false, all))
                 for act in game.layouts[0].acts where act.player == p { strategies[act.slot - game.players] = game.strategy(act) }
             }
@@ -121,7 +121,7 @@ package enum PostflopSolver {
             let old = Double(done)
             done += 1
             let now = picks(done)
-            for p in 0..<game.players {
+            for p in 0..<game.players where !Task.isCancelled {
                 // Discounted regrets: early mistakes fade, and the average leans on late strategies.
                 game.sweep(.init(player: p, learn: true, above: Float(pow(old, 1.5) / (pow(old, 1.5) + 1)), below: Float(sqrt(old) / (sqrt(old) + 1)),
                                  weight: Float(pow(Double(done) / 100, 4))), now)

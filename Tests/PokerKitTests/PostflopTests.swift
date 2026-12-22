@@ -151,14 +151,19 @@ private func index(_ hand: String) -> Int { Combo(hand)!.index }
         #expect(node.seat == 2 && node.frequency[0][index("QsQh")] > 0.99)
     }
 
-    @Test(.enabled(if: isOptimised), arguments: [3, 6, 10]) func crowdedPots(_ players: Int) throws {
+    /// Everyone calls a raise and sees the flop, with a different stack each.
+    private func crowd(_ players: Int, path: [Move] = []) throws -> Spot {
         var start = HandState(stacks: (0..<players).map { 3000 + 2000 * $0 }, button: 0, smallBlind: 50, bigBlind: 100, chip: 50)
         try start.play(.raise(to: 300))
         for _ in 1..<players { try start.play(.call) }
         deal(["Kh", "9d", "4s"], to: &start)
-        let range = "22+,A2s+,K5s+,Q8s+,J8s+,T8s+,97s+,86s+,75s+,64s+,54s,A8o+,KTo+,QTo+,JTo"
+        let range = HandRange("22+,A2s+,K5s+,Q8s+,J8s+,T8s+,97s+,86s+,75s+,64s+,54s,A8o+,KTo+,QTo+,JTo")!
+        return Spot(start: start, ranges: [HandRange](repeating: range, count: players), path: path)
+    }
+
+    @Test(.enabled(if: isOptimised), arguments: [3, 6, 10]) func crowdedPots(_ players: Int) throws {
         let path: [Move] = [.check, .raise(to: 550), .call]
-        let solution = Solver.solve(Spot(start: start, ranges: [HandRange](repeating: HandRange(range)!, count: players), path: path), effort: .quick)
+        let solution = try Solver.solve(crowd(players, path: path), effort: .quick)
         for length in 0...path.count {
             let node = try #require(solution.node(Array(path.prefix(length))))
             for combo in 0..<Combo.count {
@@ -211,15 +216,15 @@ private func index(_ hand: String) -> Int { Combo(hand)!.index }
     }
 
     /// While the boards are being sorted, while learning, and while an answer is worked out.
-    @Test(.enabled(if: isOptimised), arguments: [5, 30, 170, 400, 1000]) func cancellingStopsTheWork(_ milliseconds: Int) async throws {
-        let spot = Spot(start: headsUp(pot: 600, stack: 9700, chip: 50, ["Kh", "9d", "4s"]), ranges: [.full, .full])
+    @Test(.enabled(if: isOptimised), arguments: [5, 30, 170, 400, 1000], [2, 9]) func cancellingStopsTheWork(_ milliseconds: Int, _ players: Int) async throws {
+        let spot = try crowd(players)
         let task = Task.detached { PostflopSolver.run(spot, PostflopPlan(menus: PostflopPlan(spot.start, .full).menus, iterations: 100_000)) { _ in } }
         try await Task.sleep(for: .milliseconds(milliseconds))
         let start = ContinuousClock.now
         task.cancel()
         let report = await task.value, waited = ContinuousClock.now - start
-        print("  cancelled after \(milliseconds) ms, stopped after \(waited)")
-        #expect(waited < .milliseconds(500) && report.solution.node([]) == nil)
+        print("  \(players) players, cancelled after \(milliseconds) ms, stopped after \(waited)")
+        #expect(waited < .milliseconds(200) && report.solution.node([]) == nil)
     }
 
     @Test(.enabled(if: isOptimised)) func earlyAnswersAreUsable() throws {
