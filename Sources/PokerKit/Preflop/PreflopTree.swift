@@ -1,0 +1,210 @@
+/// Every line of preflop betting the solver looks at, as flat arrays. The rules come from `HandState`; this file
+/// only decides which moves are worth considering and which sizes are used.
+struct PreflopTree {
+    struct Node {
+        let seat: Int32
+        let firstEdge: Int32
+        let edgeCount: Int32
+        /// What the actor has already put in, in cents. Folding costs exactly this.
+        let paid: Float
+        /// Seats still in that acted earlier on this line, one bit each.
+        let waiting: UInt16
+        /// Nodes in this subtree.
+        var size: Int32 = 1
+    }
+
+    struct Edge {
+        let move: Move
+        /// A node, or `~leaf`.
+        var child: Int32 = 0
+        /// Some flop or showdown is reached with the range this move leaves.
+        var isShown = false
+    }
+
+    /// The end of the betting. Money is split over the pots, and each pot over the seats that can win it.
+    struct Leaf {
+        let firstPot: Int32
+        let potCount: Int32
+        let firstStake: Int32
+        let stakeCount: Int32
+    }
+
+    struct Pot {
+        let amount: Float
+        let seats: UInt16
+        /// All its seats still have money behind, so there is play after the flop.
+        let isLive: Bool
+    }
+
+    struct Stake {
+        let seat: Int32
+        let paid: Float
+        /// Index in `extras` of what this seat wins on top of raw equity in a live pot.
+        let extra: Int32
+    }
+
+    private(set) var nodes: [Node] = []
+    private(set) var edges: [Edge] = []
+    private(set) var leaves: [Leaf] = []
+    private(set) var pots: [Pot] = []
+    private(set) var stakes: [Stake] = []
+    /// `FlopValue` for each kind of flop in the tree, 169 numbers each.
+    private(set) var extras: [[Float]] = []
+    private(set) var depth = 0
+    private var extraIndex: [FlopValue.Kind: Int32] = [:]
+    private let path: [Move]
+    private let seatCount: Int
+
+    /// What happened so far on one line.
+    private struct Line {
+        /// Moves made, while they are exactly the ones in `path`. Nil after leaving it.
+        var step: Int? = 0
+        var raises = 0
+        var raiser = 0
+        /// Seats that called the last bet.
+        var callers: [Int] = []
+        /// Seats that chose to put money in, one bit each.
+        var inside: UInt16 = 0
+        /// Seats that came in by just calling, not counting the ones in `path`.
+        var joined = 0
+        var acted: UInt16 = 0
+        /// The last edge of every seat, or -1.
+        var last: [Int32]
+        var depth = 0
+    }
+
+    init(_ spot: Spot) {
+        path = spot.path
+        seatCount = spot.start.seatCount
+        _ = grow(spot.start, Line(last: [Int32](repeating: -1, count: seatCount)))
+    }
+
+    private mutating func grow(_ state: HandState, _ line: Line) -> Int32 {
+        depth = max(depth, line.depth)
+        guard let seat = state.actor else { return ~finish(state, line) }
+        let bit = UInt16(1) << seat
+        let moves = options(state, seat, line)
+        let index = nodes.count, first = edges.count
+        let alive = state.alive.reduce(UInt16(0)) { $0 | 1 << $1 }
+        nodes.append(Node(seat: Int32(seat), firstEdge: Int32(first), edgeCount: Int32(moves.count),
+                          paid: Float(state.paid[seat]), waiting: line.acted & alive))
+        edges += moves.map { Edge(move: $0) }
+        for (k, move) in moves.enumerated() {
+            var next = state, after = line
+            guard (try? next.play(move)) != nil else { preconditionFailure("illegal preflop move") }
+            after.depth += 1
+            after.acted |= bit
+            after.last[seat] = Int32(first + k)
+            after.step = line.step.flatMap { $0 >= path.count || path[$0] == move ? $0 + 1 : nil }
+            switch move {
+            case .call:
+                if line.inside & bit == 0, (line.step ?? .max) >= path.count { after.joined += 1 }
+                after.inside |= bit
+                after.callers.append(seat)
+            case .raise:
+                after.inside |= bit
+                after.raises += 1
+                after.raiser = seat
+                after.callers = []
+            case .fold, .check: break
+            }
+            edges[first + k].child = grow(next, after)
+        }
+        nodes[index].size = Int32(nodes.count - index)
+        return Int32(index)
+    }
+
+    /// The moves worth considering, fold first and then from small to large.
+    private func options(_ state: HandState, _ seat: Int, _ line: Line) -> [Move] {
+        let planned = line.step.flatMap { $0 < path.count ? path[$0] : nil }
+        let bb = state.bigBlind
+        let isSmallBlind = seat == (seatCount == 2 ? state.button : (state.button + 1) % seatCount)
+        // The most that can go in: a stack nobody can match does not count.
+        let mine = state.bets[seat] + state.stacks[seat]
+        let deep = min(mine, state.alive.filter { $0 != seat }.map { state.bets[$0] + state.stacks[$0] }.max() ?? 0)
+        let isFirstIn = line.raises == 0 && line.callers.isEmpty
+
+        var moves: [Move] = []
+        if state.toCall(seat) == 0 {
+            if planned == .fold { moves.append(.fold) }
+            moves.append(.check)
+        } else {
+            moves.append(.fold)
+            let isCold = line.inside & 1 << seat == 0
+            let room = line.raises > 2 ? 0 : line.raises == 2 || seatCount > 7 ? 1 : 2
+            if planned == .call || (isFirstIn ? isSmallBlind && deep > 15 * bb : !isCold || line.joined < room || endsBetting(state)) {
+                moves.append(.call)
+            }
+        }
+
+        guard let range = state.raiseRange(seat) else { return moves }
+        if case .raise = planned {
+            moves.append(planned!)
+            return moves
+        }
+        let size = usualRaise(state, seat, line, deep: deep, isSmallBlind: isSmallBlind)
+        // A raise that puts in a third of the stack commits it, so it may as well be all of it.
+        let isCommitted = Double(size) > 0.35 * Double(deep) || (line.raises == 0 && deep <= 15 * bb) || size >= range.upperBound
+        if !isCommitted { moves.append(.raise(to: size)) }
+        if isCommitted || (line.raises == 0 && deep <= 25 * bb) || (line.raises == 1 && deep <= 30 * bb) {
+            moves.append(.raise(to: range.upperBound))
+        }
+        return moves
+    }
+
+    private func endsBetting(_ state: HandState) -> Bool {
+        var next = state
+        try? next.play(.call)
+        return next.actor == nil
+    }
+
+    /// The size good players use here, as a multiple of the smallest chip.
+    private func usualRaise(_ state: HandState, _ seat: Int, _ line: Line, deep: Int, isSmallBlind: Bool) -> Int {
+        let bb = Double(state.bigBlind), isShort = deep <= 25 * state.bigBlind
+        let callers = Double(line.callers.count)
+        var size: Double
+        if line.raises == 0 {
+            if line.callers.isEmpty {
+                size = bb * (isShort ? 2 : isSmallBlind && seatCount > 2 ? 3 : 2.5)
+            } else {
+                // Over limpers: more when they will act after us on every later street.
+                let isLast = line.callers.allSatisfy { order($0, state) < order(seat, state) }
+                size = bb * ((isShort ? 2 : isLast ? 3 : 5) + callers)
+            }
+            size = max(size, bb + 0.4 * Double(state.pot + state.toCall(seat)))  // big antes need big opens
+        } else {
+            let isLast = order(line.raiser, state) < order(seat, state)
+            size = Double(state.toMatch) * ((line.raises == 1 ? (isLast ? 3 : 4) : (isLast ? 2.2 : 2.5)) + callers)
+        }
+        let least = state.raiseRange(seat)?.lowerBound ?? 0, chip = state.chip
+        return max(Int((size / Double(chip)).rounded()) * chip, (least + chip - 1) / chip * chip)
+    }
+
+    /// Who acts later after the flop has the higher number.
+    private func order(_ seat: Int, _ state: HandState) -> Int { (seat - state.button - 1 + seatCount) % seatCount }
+
+    private mutating func finish(_ state: HandState, _ line: Line) -> Int32 {
+        let alive = state.alive
+        if alive.count > 1 { for seat in alive where line.last[seat] >= 0 { edges[Int(line.last[seat])].isShown = true } }
+        // Seats that can still bet, first to act first.
+        let live = alive.filter { state.stacks[$0] > 0 }.sorted { order($0, state) < order($1, state) }
+        let isLive = live.count > 1
+        let behind = live.map { state.stacks[$0] }.sorted().dropLast().last ?? 0
+        let result = Leaf(firstPot: Int32(pots.count), potCount: Int32(state.pots.count), firstStake: Int32(stakes.count), stakeCount: Int32(alive.count))
+        for pot in state.pots {
+            pots.append(Pot(amount: Float(pot.amount), seats: pot.seats.reduce(0) { $0 | 1 << $1 },
+                            isLive: isLive && pot.seats.count > 1 && pot.seats.allSatisfy(live.contains)))
+        }
+        for seat in alive {
+            var extra: Int32 = -1
+            if isLive, let place = live.firstIndex(of: seat) {
+                let kind = FlopValue.Kind(place: place, players: live.count, stackToPot: Float(behind) / Float(state.pot))
+                extra = extraIndex[kind] ?? Int32(extras.count)
+                if extraIndex[kind] == nil { extraIndex[kind] = extra; extras.append(FlopValue.extra(kind)) }
+            }
+            stakes.append(Stake(seat: Int32(seat), paid: Float(state.paid[seat]), extra: extra))
+        }
+        leaves.append(result)
+        return Int32(leaves.count - 1)
+    }
+}
