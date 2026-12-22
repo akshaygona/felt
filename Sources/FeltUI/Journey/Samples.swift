@@ -44,12 +44,14 @@ import PokerKit
         for week in 2..<52 {
             for day in [1, 5] where chance() < (day == 1 ? 0.85 : 0.35) {
                 let stakes = [(50, 1_00), (50, 1_00), (50, 1_00), (25, 50), (1_00, 2_00)].randomElement(using: &dice)!
-                let start = today - Double(week * 7 + day) * 86_400 + 2 * 3600
+                let days = Double(week * 7 + day), start: Date = today - days * 86_400 + 7200
                 let buyIn = stakes.1 * 100
-                let swing = (chance() + chance() + chance() - 1.43 - 0.002 * Double(week)) * Double(buyIn) * 1.3
-                store.save(Session(title: ["Kitchen table", "Sam's place", "Club night"].randomElement(using: &dice)!, start: start,
-                                   end: start + (Double.random(in: 2.5...6, using: &dice) * 4).rounded() * 900, smallBlind: stakes.0, bigBlind: stakes.1,
-                                   moneyIn: buyIn, moneyOut: max(0, buyIn + Int(swing) / 50 * 50)))
+                let luck: Double = chance() + chance() + chance() - 1.43 - 0.002 * Double(week)
+                let swing = Int(luck * Double(buyIn) * 1.3) / 50 * 50
+                let title = ["Kitchen table", "Sam's place", "Club night"].randomElement(using: &dice)!
+                let quarters: Double = (Double.random(in: 2.5...6, using: &dice) * 4).rounded()
+                store.save(Session(title: title, start: start, end: start + quarters * 900, smallBlind: stakes.0, bigBlind: stakes.1,
+                                   moneyIn: buyIn, moneyOut: max(0, buyIn + swing)))
             }
         }
         store.save(typed)
@@ -58,16 +60,16 @@ import PokerKit
         running.hands = Array(recorded.hands.prefix(7))
         store.save(running)
         for day in (1..<362).reversed() where day < 7 || (chance() < 0.72 && !(150..<170).contains(day)) {
-            for i in 0..<Int.random(in: 8...40, using: &dice) {
-                store.add(answer(today - Double(day) * 86_400 + Double(i) * 30, skill: 0.6 + 0.24 * (1 - Double(day) / 362)))
-            }
+            let skill: Double = 0.6 + 0.24 * (1 - Double(day) / 362)
+            for i in 0..<Int.random(in: 8...40, using: &dice) { store.add(answer(today - Double(day * 86_400 - i * 30), skill: skill)) }
         }
         return store
     }()
 
     private static func answer(_ date: Date, skill: Double) -> Answer {
         let isRight = chance() < skill
-        return Answer(date: date, drill: .hands, topic: "BB vs BTN open", question: "", loss: isRight ? chance() * 0.03 : chance() * 3 * (1.1 - skill), correct: isRight)
+        let worst: Double = isRight ? 0.03 : 3 * (1.1 - skill)
+        return Answer(date: date, drill: .hands, topic: "BB vs BTN open", question: "", loss: chance() * worst, correct: isRight)
     }
 
     /// Ace-king on the button in a reraised pot, with a check on the turn that is worth talking about.
@@ -121,13 +123,14 @@ import PokerKit
             switch state.phase {
             case .act(let seat):
                 let combo = Combo(holes[seat][0], holes[seat][1])
-                let worth: Double = if state.board.isEmpty {
-                    (combo.high.rank == combo.low.rank ? 0.5 : 0) + Double(combo.high.rank.rawValue) / 24 + Double(combo.low.rank.rawValue) / 30
-                } else { [0.95, 0.72, 0.45, 0.5, 0.1][Reading(combo, board: state.board).group.rawValue] }
+                let pair: Double = combo.high.rank == combo.low.rank ? 0.5 : 0
+                let ranks: Double = Double(combo.high.rank.rawValue) / 24 + Double(combo.low.rank.rawValue) / 30
+                let worth: Double = if state.board.isEmpty { pair + ranks } else { [0.95, 0.72, 0.45, 0.5, 0.1][Reading(combo, board: state.board).group.rawValue] }
                 let price = Double(state.toCall(seat)) / Double(state.pot + state.toCall(seat)), roll = chance()
-                let size = state.street == .preflop ? state.toMatch * 3 : state.toMatch + max(1_00, (state.pot + state.toCall(seat)) * 2 / 3)
+                let bet: Int = max(1_00, (state.pot + state.toCall(seat)) * 2 / 3)
+                let size: Int = (state.street == .preflop ? state.toMatch * 3 : state.toMatch + bet) / 50 * 50
                 if let range = state.raiseRange(seat), worth > (state.toMatch > 6_00 ? 0.8 : 0.6), roll < 0.55 {
-                    try! hand.play(.raise(to: min(max(size / 50 * 50, range.lowerBound), range.upperBound)))
+                    try! hand.play(.raise(to: min(max(size, range.lowerBound), range.upperBound)))
                 } else if state.toCall(seat) == 0 {
                     try! hand.play(.check)
                 } else {

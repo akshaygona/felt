@@ -17,7 +17,8 @@ extension Hand {
         let small = seats.count == 2 ? button : (button + 1) % seats.count
         let blinds = [small, (small + 1) % seats.count].filter { state.bets[$0] > 0 }
             .map { say($0, "post", state.bets[$0].money, me: me) }
-        var lines = [((ante > 0 ? ["Everyone antes \(ante.money)"] : []) + blinds).joined(separator: ", ")]
+        let antes: [String] = ante > 0 ? ["Everyone antes \(ante.money)"] : []
+        var lines = [(antes + blinds).joined(separator: ", ")]
         for event in events {
             switch event {
             case .move(let move):
