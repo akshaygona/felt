@@ -193,6 +193,14 @@ private func index(_ hand: String) -> Int { Combo(hand)!.index }
             for case .raise(let to) in own { #expect(to % 50 == 0) }
         }
         #expect(solution.node([.raise(to: 438)]) == nil)
+
+        // The smallest raise over $1.11 is to $2.22, more than the bettor has left to call. It still has to be made of 25-cent chips.
+        var short = HandState(stacks: [291, 900], button: 1, smallBlind: 25, bigBlind: 50, chip: 25)
+        try short.play(.raise(to: 100))
+        try short.play(.call)
+        deal(["Kh", "9d", "4s", "2c", "Jd"], to: &short)
+        let answer = Solver.solve(Spot(start: short, ranges: [.full, .full], path: [.raise(to: 111)]), effort: .quick).node([.raise(to: 111)])
+        #expect(answer?.moves == [.fold, .call, .raise(to: 225)])
     }
 
     @Test(.enabled(if: isOptimised)) func sameQuestionSameAnswer() throws {
@@ -202,14 +210,26 @@ private func index(_ hand: String) -> Int { Combo(hand)!.index }
         #expect(first.frequency == second.frequency && first.ev == second.ev)
     }
 
-    @Test(.enabled(if: isOptimised)) func cancellingStopsTheWork() async throws {
+    /// While the boards are being sorted, while learning, and while an answer is worked out.
+    @Test(.enabled(if: isOptimised), arguments: [5, 30, 170, 400, 1000]) func cancellingStopsTheWork(_ milliseconds: Int) async throws {
         let spot = Spot(start: headsUp(pot: 600, stack: 9700, chip: 50, ["Kh", "9d", "4s"]), ranges: [.full, .full])
-        let task = Task.detached { PostflopSolver.run(spot, PostflopPlan(menus: PostflopPlan(spot.start, .full).menus, iterations: 100_000)) }
-        try await Task.sleep(for: .milliseconds(300))
+        let task = Task.detached { PostflopSolver.run(spot, PostflopPlan(menus: PostflopPlan(spot.start, .full).menus, iterations: 100_000)) { _ in } }
+        try await Task.sleep(for: .milliseconds(milliseconds))
         let start = ContinuousClock.now
         task.cancel()
-        let report = await task.value
-        #expect(ContinuousClock.now - start < .seconds(2))
-        #expect(report.solution.node([]) != nil)
+        let report = await task.value, waited = ContinuousClock.now - start
+        print("  cancelled after \(milliseconds) ms, stopped after \(waited)")
+        #expect(waited < .milliseconds(500) && report.solution.node([]) == nil)
+    }
+
+    @Test(.enabled(if: isOptimised)) func earlyAnswersAreUsable() throws {
+        let spot = Spot(start: headsUp(pot: 600, stack: 9700, chip: 50, ["Kh", "9d", "4s"]), ranges: [.full, .full])
+        var early: [NodeStrategy?] = []
+        _ = Solver.solve(spot) { early.append($0.node([])) }
+        #expect(early.count == 2)
+        for node in early {
+            let node = try #require(node)
+            #expect(abs(node.frequency.reduce(0) { $0 + $1[index("AhKd")] } - 1) < 0.001 && node.ev.allSatisfy { $0[index("AhKd")] > 0 })
+        }
     }
 }

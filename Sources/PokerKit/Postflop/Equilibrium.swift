@@ -50,7 +50,8 @@ final class Equilibrium: @unchecked Sendable {
     private var resultCount = 0
 
 
-    init(start: HandState, ranges given: [HandRange], path: [Move], menus: [BetMenu], buckets: Int = 64) {
+    /// Nil when the current task was cancelled meanwhile.
+    init?(start: HandState, ranges given: [HandRange], path: [Move], menus: [BetMenu], buckets: Int = 64) {
         let tree = BetTree(start, path: path, menus: menus)
         let board = start.board.reduce(UInt64(0)) { $0 | $1.bit }
         self.tree = tree
@@ -69,6 +70,7 @@ final class Equilibrium: @unchecked Sendable {
         results = frame.value
 
         let ranges = ranges, root = root, unseen = unseen
+        let boards: [Deal]?
         switch street {
         case .turn:
             boards = Self.parallel(unseen.count) { i, _ in Deal(Combos.byStrength(board | Card(index: unseen[i]).bit), isFull: true, ranges: ranges, parent: root) }
@@ -79,6 +81,8 @@ final class Equilibrium: @unchecked Sendable {
         default:
             boards = []
         }
+        guard let boards else { return nil }
+        self.boards = boards
 
         let first = root.hands.map(\.width)
         // Rows of a table are as wide as the longest list of hands the player has in that round.
@@ -126,14 +130,18 @@ final class Equilibrium: @unchecked Sendable {
     }
 
     /// Fills a list on all cores. Tasks are handed out one by one to numbered workers, and what they make must not depend on who does it.
-    private static func parallel<T>(_ count: Int, workers: Int = .max, _ make: @Sendable (_ task: Int, _ worker: Int) -> T) -> [T] {
+    /// Nil when the current task was cancelled before the list was full.
+    private static func parallel<T>(_ count: Int, workers: Int = .max, _ make: @Sendable (_ task: Int, _ worker: Int) -> T) -> [T]? {
         var list = [T?](repeating: nil, count: count)
         let next = OSAllocatedUnfairLock(initialState: 0)
         list.withUnsafeMutableBufferPointer { list in
             nonisolated(unsafe) let list = list
             DispatchQueue.concurrentPerform(iterations: min(count, workers, ProcessInfo.processInfo.activeProcessorCount)) { worker in
                 while true {
+                    // Only the calling thread belongs to the Swift task, so it stops the others.
+                    let isCancelled = Task.isCancelled
                     let task = next.withLock { next in
+                        if isCancelled { next = count }
                         next += 1
                         return next - 1
                     }
@@ -142,7 +150,7 @@ final class Equilibrium: @unchecked Sendable {
                 }
             }
         }
-        return list.map { $0! }
+        return list.contains { $0 == nil } ? nil : list.map { $0! }
     }
 
     // MARK: Dealing

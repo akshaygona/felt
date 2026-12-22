@@ -61,13 +61,15 @@ package struct PostflopPlan: Sendable {
 }
 
 package enum PostflopSolver {
+    /// A cancelled solve stops at once and knows no nodes.
     static func solve(_ spot: Spot, effort: Effort, progress: ((RoundSolution) -> Void)?) -> RoundSolution {
         run(spot, PostflopPlan(spot.start, effort), progress: progress).solution
     }
 
     package static func run(_ spot: Spot, _ plan: PostflopPlan, progress: ((RoundSolution) -> Void)? = nil) -> PostflopReport {
         let clock = Date()
-        let game = Equilibrium(start: spot.start, ranges: spot.ranges, path: spot.path, menus: plan.menus)
+        let cancelled = PostflopReport(solution: RoundSolution(isEstimate: true) { _ in nil }, iterations: 0, seconds: 0, worth: [], gap: nil)
+        guard let game = Equilibrium(start: spot.start, ranges: spot.ranges, path: spot.path, menus: plan.menus) else { return cancelled }
         let cards = game.unseen.count, isHeadsUp = game.players == 2, pot = Double(spot.start.pot)
         var random = SplitMix(state: 1)
         // The order in which runouts are looked at. Every one comes up once before any comes back.
@@ -83,7 +85,7 @@ package enum PostflopSolver {
         func picks(_ t: Int, isAnswer: Bool = false) -> [Equilibrium.Pick] {
             guard spot.start.street != .river else { return [] }
             if isHeadsUp, spot.start.street == .turn { return runouts[0] }
-            let count = isAnswer ? isHeadsUp ? min(cards - 1, max(4, t / 4)) : min(runouts[0].count, 6 * t) : isHeadsUp ? 1 : 12
+            let count = isAnswer ? isHeadsUp ? min(cards - 1, max(4, t / 4)) : min(runouts[0].count, max(96, 6 * t)) : isHeadsUp ? 1 : 12
             let start = isAnswer ? 0 : t * count
             if isHeadsUp { return runouts.map { list in .init(card: list[0].card, rivers: (0..<count).map { list[(start + $0) % list.count].rivers[0] }) } }
             return (0..<count).map { runouts[0][(start + $0) % runouts[0].count] }
@@ -112,6 +114,8 @@ package enum PostflopSolver {
             }, worth)
         }
 
+        // When to start on an answer along the way, in seconds. The first then lands after about a quarter of a second.
+        var early = [0.15, 0.8]
         var done = 0, reached: Double?
         while done < plan.iterations, !Task.isCancelled, Date().timeIntervalSince(clock) < plan.seconds {
             let old = Double(done)
@@ -126,11 +130,17 @@ package enum PostflopSolver {
                 reached = gap(nil)
                 if reached! < plan.target { break }
             }
-            if let progress, done == 16 || done == 64 { progress(answer(done).0) }
+            if let progress, let next = early.first, done >= 4, Date().timeIntervalSince(clock) > next {
+                early.removeFirst()
+                let (solution, _) = answer(done)
+                if !Task.isCancelled { progress(solution) }
+            }
         }
+        if Task.isCancelled { return cancelled }
         let seconds = Date().timeIntervalSince(clock)
         if plan.measure, isHeadsUp, reached == nil || done % 25 != 0 { reached = gap(nil) }
         let (solution, worth) = answer(done, gap: reached)
+        if Task.isCancelled { return cancelled }
         return PostflopReport(solution: solution, iterations: done, seconds: seconds, worth: worth, gap: plan.measure ? isHeadsUp ? reached : gap(worth) : reached)
     }
 }

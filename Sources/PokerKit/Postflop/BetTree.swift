@@ -34,7 +34,7 @@ package struct BetMenu: Sendable {
             func up(_ amount: Int) -> Int { (amount + chip - 1) / chip * chip }
             // Betting more than anyone else has changes nothing.
             let rivals = state.alive.filter { $0 != seat }.map { state.bets[$0] + state.stacks[$0] }.max()!
-            let most = min(range.upperBound, max(up(rivals), range.lowerBound))
+            let most = min(range.upperBound, up(max(rivals, range.lowerBound)))
             let least = min(most, up(range.lowerBound))
             let pot = Double(state.pot + state.toCall(seat))
             if rivals > state.toMatch {
