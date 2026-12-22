@@ -35,11 +35,12 @@ struct TableView: View {
                 let shown = cards[seat] ?? []
                 let half = SeatView.width(cards: shown.count) / 2
                 let direction = direction(of: seat)
+                let x: CGFloat = min(max(center.x + direction.x * radius.width, half + 4), size.width - half - 4)
+                let y: CGFloat = center.y + direction.y * radius.height
                 SeatView(state: state, seat: seat, name: names[seat], isHero: seat == hero, cards: shown, net: net?[seat])
                     .onTapGesture { onSeat?(seat) }
                     .accessibilityAddTraits(onSeat == nil ? [] : .isButton)
-                    .position(x: min(max(center.x + direction.x * radius.width, half + 4), size.width - half - 4),
-                              y: center.y + direction.y * radius.height)
+                    .position(x: x, y: y)
             }
         }
         .foregroundStyle(Color.ink)

@@ -455,9 +455,13 @@ extension HandState {
     var raiseSizes: [RaiseSize] {
         guard let seat = actor, let range = raiseRange(seat) else { return [] }
         let least = (range.lowerBound + chip - 1) / chip * chip
-        let wanted: [(label: String, amount: Double)] = street == .preflop
-            ? [("2x", 2), ("2.5x", 2.5), ("3x", 3), ("4x", 4)].map { ($0, $1 * Double(toMatch)) }
-            : [("1/3 pot", 1.0 / 3), ("1/2 pot", 0.5), ("3/4 pot", 0.75), ("Pot", 1)].map { ($0, Double(toMatch) + $1 * Double(pot + toCall(seat))) }
+        let bet = Double(toMatch), full = Double(pot + toCall(seat))
+        let wanted: [(label: String, amount: Double)]
+        if street == .preflop {
+            wanted = [("2x", 2 * bet), ("2.5x", 2.5 * bet), ("3x", 3 * bet), ("4x", 4 * bet)]
+        } else {
+            wanted = [("1/3 pot", bet + full / 3), ("1/2 pot", bet + full / 2), ("3/4 pot", bet + full * 0.75), ("Pot", bet + full)]
+        }
         var sizes: [RaiseSize] = []
         for (label, amount) in wanted {
             let total = max(least, Int((amount / Double(chip)).rounded()) * chip)
