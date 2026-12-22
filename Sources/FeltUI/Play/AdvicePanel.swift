@@ -166,7 +166,7 @@ struct Verdicted: View {
                 if advice.options.contains(where: { $0.move == move }) {
                     Text(verdict.name).font(.system(.largeTitle, design: .rounded, weight: .heavy)).foregroundStyle(verdict.color)
                 } else {
-                    Text("Checking your size").font(.system(.largeTitle, design: .rounded, weight: .heavy)).foregroundStyle(Color.dim)
+                    Text("Checking your move").font(.system(.largeTitle, design: .rounded, weight: .heavy)).foregroundStyle(Color.dim)
                 }
                 Spacer()
                 if let given = advice.loss(move).given { Text("Gives up \(given)").figure(.callout, weight: .semibold).foregroundStyle(Color.dim) }

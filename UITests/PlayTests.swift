@@ -37,8 +37,8 @@ final class PlayTests: XCTestCase {
             } else if answers == 0, app.buttons["Fold"].exists {
                 // Two players fold before the first decision, so the pot starts small and the solver has a real job.
                 app.buttons["Fold"].tap()
-            } else if button("Call $").exists {
-                button("Call $").tap()
+            } else if button("Call ").exists {  // "Call $2", or "Call all-in $98"
+                button("Call ").tap()
             }
         }
         XCTAssertTrue(app.buttons["Next hand"].waitForExistence(timeout: 10), "The hand never finished")

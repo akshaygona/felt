@@ -171,8 +171,9 @@ final class Game: Identifiable {
         chosen = move
         taps += 1
         store.save(session)
-        // The answer keeps coming in. Only a raise to a size it does not cover needs the round solved with that size in it.
-        guard case .raise = move, advice?.options.contains(where: { $0.move == move }) != true else { return }
+        // The answer keeps coming in, unless it does not cover my move: an odd size, or a limp, which perfect play has no use
+        // for. Then the round is solved with that move in it.
+        guard advice?.options.contains(where: { $0.move == move }) != true else { return }
         work?.cancel()
         let hand = hand, advisor = advisor
         work = Task {
