@@ -17,9 +17,10 @@ struct CardPicker: View {
                     }
                 }
                 Spacer(minLength: 4)
-                ForEach(game.picks.indices, id: \.self) { index in
+                let picks = game.picks  // a copy, because SwiftUI may build an old slot when there are fewer already
+                ForEach(picks.indices, id: \.self) { index in
                     Button { game.redo(index) } label: {
-                        CardView(card: game.picks[index], width: 36)
+                        CardView(card: picks[index], width: 36)
                             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.brass, lineWidth: index == game.slot ? 2.5 : 0))
                     }
                     .buttonStyle(.plain)
