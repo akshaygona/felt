@@ -4,8 +4,11 @@ enum PreflopSolver {
     /// Discounted counterfactual regret minimisation over the 169 starting hands, for all seats at once.
     /// The same spot always gives the same answer.
     static func solve(_ spot: Spot, effort: Effort) -> RoundSolution {
-        let training = Training(PreflopTree(spot), spot)
-        for round in 1...(effort == .quick ? 120 : 240) where !Task.isCancelled { training.improve(round) }
+        let tree = PreflopTree(spot), training = Training(tree, spot)
+        // A cancelled answer is still used to guess what everyone holds, so it gets a few rounds too.
+        // Full tables have big trees, and there an answer in time is worth more than the last bit of precision.
+        let rounds = min(200, 800_000 / tree.nodes.count) / (effort == .quick ? 2 : 1)
+        for round in 1...rounds where round <= 5 || !Task.isCancelled { training.improve(round) }
         training.finish()
         return RoundSolution(isEstimate: spot.start.alive.count > 2) { training.node($0) }
     }

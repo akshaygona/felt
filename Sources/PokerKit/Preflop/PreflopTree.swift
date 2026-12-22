@@ -93,6 +93,12 @@ struct PreflopTree {
         let planned = line.step.flatMap { $0 < path.count ? path[$0] : nil }
         edges += moves.map { Edge(move: $0, isPlanned: $0 == planned) }
         for (k, move) in moves.enumerated() {
+            // When the first player in did not fold, nothing that follows from folding matters to anyone.
+            if move == .fold, let planned, planned != .fold, line.acted & alive == 0 {
+                edges[first + k].child = ~Int32(leaves.count)
+                leaves.append(Leaf(firstPot: 0, potCount: 0, firstStake: 0, stakeCount: 0))
+                continue
+            }
             var next = state, after = line
             guard (try? next.play(move)) != nil else { preconditionFailure("illegal preflop move") }
             after.depth += 1
@@ -134,11 +140,12 @@ struct PreflopTree {
         } else {
             moves.append(.fold)
             let isCold = line.inside & 1 << seat == 0
-            // Few hands gain by cold calling, and every seat that may do it multiplies the tree. So only the cutoff, the
-            // button and the small blind can, one of them at a time, and the big blind whenever it ends the betting.
-            let isLate = (seat - state.button + 1 + seatCount) % seatCount < 3
-            let room = line.raises == 0 || (line.raises == 1 && isLate) ? 1 : 0
-            if planned == .call || (isFirstIn ? isSmallBlind && deep > 15 * bb : !isCold || line.joined < room || endsBetting(state)) {
+            // Few hands gain by cold calling, and every seat that may do it multiplies the tree. So the cutoff, the button
+            // and the small blind can, while fewer than two others did, and the big blind whenever it ends the betting. The
+            // seat that has to decide right now always can.
+            let isLate = (seat - state.button + 1 + seatCount) % seatCount < 3, isNow = line.step == path.count
+            let hasRoom = line.raises == 0 ? line.joined < 1 : line.raises == 1 && isLate && line.callers.count < 2
+            if planned == .call || (isFirstIn ? isSmallBlind && deep > 15 * bb : isNow || !isCold || hasRoom || endsBetting(state)) {
                 moves.append(.call)
             }
         }
