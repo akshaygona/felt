@@ -46,7 +46,7 @@ jobs:
           # Files arrive named by an id. The manifest has the name given to shot(), as "Play_0_<id>.png".
           # A failed test adds files with quotes in their names, and the upload refuses those.
           jq -r '.[].attachments[] | [.exportedFileName, (.suggestedHumanReadableName | sub("_[0-9]+_[0-9A-F-]{36}"; "") | gsub("[\"<>:|*?/]"; ""))] | @tsv' screens/manifest.json |
-            while IFS=$'\t' read -r file name; do mv -n "screens/$file" "screens/$name"; done
+            while IFS=$'\t' read -r file name; do mv -n "screens/$file" "screens/$name" || true; done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
