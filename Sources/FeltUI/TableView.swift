@@ -124,7 +124,8 @@ private struct SeatView: View {
         return (state.stacks[seat] == 0 ? "All-in" : "\(amount(state.stacks[seat])) left") + bet
     }
 
-    private func signed(_ net: Int) -> String { (net > 0 ? "+" : "") + amount(net) }
+    /// "$0" would look like a player without chips.
+    private func signed(_ net: Int) -> String { net == 0 ? "Even" : (net > 0 ? "+" : "") + amount(net) }
 
     private func badge(_ text: String, ink: Color, color: Color) -> some View {
         Text(text).font(.system(size: 11, weight: .heavy, design: .rounded).monospacedDigit())
