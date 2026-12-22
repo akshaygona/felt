@@ -24,7 +24,9 @@ final class PlayTests: XCTestCase {
                 XCTAssertTrue(app.buttons["answer"].waitForExistence(timeout: 60), "No final answer after a minute")
             } else if app.staticTexts["Who won?"].exists {
                 shot("Hand 3 who won")
-                button("You ").tap()
+                // The advice may have folded the hero's hand on the way. Splitting is one tap between two players.
+                let mine = app.buttons["You, BTN"]
+                (mine.exists ? mine : app.buttons["Split pot"]).tap()
             } else if app.buttons["Spades"].exists {
                 let (suit, card) = cards.removeFirst()
                 app.buttons[suit].tap()
@@ -68,6 +70,7 @@ final class PlayTests: XCTestCase {
         }
         app.tabBars.buttons["Play"].tap()
         app.buttons["New table"].tap()
+        XCTAssertTrue(app.buttons["Start game"].waitForExistence(timeout: 10))
         shot("Large 3 setup")
     }
 
