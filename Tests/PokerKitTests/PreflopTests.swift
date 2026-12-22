@@ -160,7 +160,6 @@ private func folds(_ count: Int) -> [Move] { [Move](repeating: .fold, count: cou
         for pair in ["22", "33", "44", "55"] { #expect(try table.plays(pair, folds(3) + [.raise(to: 250), .fold], isRaise) < 0.3, "\(pair) is no 3-bet") }
     }
 
-    /// K8s must not be an open where K9s is a fold. Wheel aces are the exception every solver makes.
     /// Short stacks open all-in too, and nobody can raise that. An early version let some seats only fold then.
     @Test(arguments: [2, 6, 9, 10], [10, 20, 40, 100, 200]) func acesNeverFoldToAnOpen(seats: Int, stack: Int) throws {
         let table = Table(seats: seats, stack: stack, effort: .quick)
@@ -175,6 +174,7 @@ private func folds(_ count: Int) -> [Move] { [Move](repeating: .fold, count: cou
         }
     }
 
+    /// K8s must not be an open where K9s is a fold. Wheel aces are the exception every solver makes.
     @Test(arguments: [6, 9]) func nothingDominatedIsPlayedAlone(seats: Int) throws {
         let table = Table(seats: seats), ranks = Array("23456789TJQKA")
         for seat in 0..<seats - 1 {
@@ -283,6 +283,7 @@ private func folds(_ count: Int) -> [Move] { [Move](repeating: .fold, count: cou
         let table = Table(seats: 6, path: [.call])
         let limp = { try table.plays($0, []) { $0 == .call } }
         #expect(try limp("77") > 3 * limp("72o"))
+        // A call that really happened adds at most 8% to a hand, and nobody but the small blind ever plans to limp first in.
         #expect(try limp("77") < 0.1)
     }
 
