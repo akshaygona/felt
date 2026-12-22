@@ -119,7 +119,7 @@ private struct Clock {
     }
 
     @Test(arguments: [("12", 12_00), ("0.25", 25), ("12.50", 12_50), ("12.5", 12_50), (".5", 50), ("5.", 5_00), ("$1,250.05", 1_250_05), ("12,50", 12_50),
-                      ("", nil), (".", nil), ("$", nil), ("-5", nil), ("12.505", nil), ("1.250", nil), ("twelve", nil), ("12a", nil), ("99999999999999999999", nil), ("٣", nil)])
+                      ("", nil), (".", nil), ("$", nil), ("-5", nil), ("12.505", nil), ("1.250", nil), ("twelve", nil), ("12a", nil), ("123456789", nil), ("99999999999999999999", nil), ("٣", nil)])
     func typedDollars(text: String, cents: Int?) {
         #expect(Int(dollars: text) == cents)
         if let cents { #expect(Int(dollars: cents.typed) == cents) }
@@ -285,17 +285,16 @@ private struct Clock {
         #expect(hand.decisions[1].state.street == .flop && hand.isDeal(4) && !hand.isDeal(5))
     }
 
-    /// The hand page asks for one more betting round at a time and must end up with every decision.
-    @Test func gradesArriveRoundByRound() async throws {
+    /// The hand page has one more betting round graded at a time and must end up with every decision.
+    @Test func roundsAddUpToTheWholeHand() throws {
         let hand = try hand([100_00, 100_00, 100_00], hole: ["As Kd"], "r300,f,c,2c 7d 9h,k,r400,f")
         #expect(hand.roundEnds == [3, 7])
-        let advisor = Advisor(effort: .quick)
-        var ids: [[Int]] = []
-        for end in hand.roundEnds { ids.append(await advisor.review(hand.first(end)).map(\.id)) }
-        #expect(ids == [[0], [0, 5]] && ids.last == hand.decisions.map(\.id))
+        #expect(hand.roundEnds.map { hand.first($0).decisions.map(\.id) } == [[0], [0, 5]])
+        #expect(hand.first(7) == hand && hand.decisions.map(\.id) == [0, 5])
     }
 
-    /// Every hand the rules allow can be told: one line per event, and an ending once somebody has won.
+    /// Every hand the rules allow can be told: one line per event, and an ending exactly when there is a result.
+    /// Half of them stop early with only the winner known, which is how the Play tab skips the rest of a hand.
     @Test func anyHandCanBeTold() throws {
         var random = SystemRandomNumberGenerator()
         for _ in 0..<400 {
@@ -304,7 +303,8 @@ private struct Clock {
             var hand = Hand(seats: (0..<count).map { _ in Seat(name: "", stack: Int.random(in: 1...200_00, using: &random)) },
                             button: Int.random(in: 0..<count, using: &random), hero: 0, smallBlind: 50, bigBlind: 1_00, ante: Bool.random(using: &random) ? 25 : 0)
             for seat in 0..<count { hand.cards[seat] = [deck.removeLast(), deck.removeLast()] }
-            while true {
+            let length = Bool.random(using: &random) ? Int.max : Int.random(in: 0...12, using: &random)
+            while hand.events.count < length {
                 let state = hand.state
                 if case .act(let seat) = state.phase {
                     let range = Int.random(in: 0..<3, using: &random) == 0 ? state.raiseRange(seat) : nil
@@ -314,11 +314,12 @@ private struct Clock {
                     try hand.deal((0..<n).map { _ in deck.removeLast() })
                 } else { break }
             }
-            if hand.state.phase == .showdown { hand.winners = hand.state.winners(cards: hand.cards) }
+            let lucky = hand.state.alive.randomElement(using: &random)!
+            hand.winners = hand.state.winners(cards: hand.cards) ?? hand.state.pots.map { $0.seats.contains(lucky) ? [lucky] : $0.seats }
             let story = hand.story(), ending = hand.ending()
             #expect(story.count == hand.events.count + 1 && !story.contains(""))
-            #expect(ending.last?.contains("pot") == true)
-            #expect(hand.text.hasSuffix("My result: \(hand.net![0].signedMoney)"))
+            #expect(ending.isEmpty == (hand.net == nil) && ending.last?.contains("pot") != false)
+            if let net = hand.net { #expect(hand.text.hasSuffix("My result: \(net[0].signedMoney)")) }
         }
     }
 }

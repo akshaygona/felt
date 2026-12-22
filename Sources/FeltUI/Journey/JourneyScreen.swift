@@ -294,9 +294,10 @@ extension Snapshots {
             shot("session-running") { NavigationStack { SessionPage(id: Samples.year.sessions[0].id) } },
             shot("add") { SessionForm(after: Samples.typed) },
             shot("edit") { SessionForm(session: Samples.typed) },
-            shot("hand", wait: 3) { HandPage(hand: Samples.hand, number: 23, step: 10) },
-            shot("hand-small", wait: 3, size: small) { HandPage(hand: Samples.hand, number: 23, step: 10) },
-            shot("hand-whole", wait: 3, size: CGSize(width: 393, height: 1900)) { HandPage(hand: Samples.hand, number: 23, step: 18, open: 13) },
+            // Grading a hand takes a while, and these pictures are about the grades.
+            shot("hand", wait: 20) { HandPage(hand: Samples.hand, number: 23, step: 10) },
+            shot("hand-small", wait: 20, size: small) { HandPage(hand: Samples.hand, number: 23, step: 10) },
+            shot("hand-whole", wait: 20, size: CGSize(width: 393, height: 2300)) { HandPage(hand: Samples.hand, number: 23, step: 18, open: 13) },
             shot("hand-nine", wait: 3) { HandPage(hand: Samples.nine, number: 7, step: 12) },
         ]
     }
