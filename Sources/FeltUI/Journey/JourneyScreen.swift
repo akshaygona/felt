@@ -88,23 +88,28 @@ private struct MoneyPart: View {
         let totals = Totals(sessions)
         let point = touched.flatMap { line.indices.contains($0 - 1) ? line[$0 - 1] : nil }
         let stakes = byStakes(sessions)
+        let caption: String = point.map { "\($0.session.net!.signedMoney) on \($0.session.start.day), \($0.session.title)" }
+            ?? (line.isEmpty ? period.none("finished sessions") : totals.count.counted("session"))
+        let start = TrendLine.Point(id: 0, value: 0, name: "Start", spoken: "$0")
+        let points: [TrendLine.Point] = line.enumerated().map { i, point in
+            TrendLine.Point(id: i + 1, value: Double(point.total) / 100, name: "\(point.session.start.day), \(point.session.title)",
+                            spoken: "\(point.session.net!.spokenResult), \(point.total.spokenResult) in total")
+        }
+        let digits = totals.hours < 100 ? 0...1 : 0...0
+        let pace: [Stat] = totals.perHour.map {
+            [Stat(value: totals.hours.formatted(.number.precision(.fractionLength(digits))), label: "Hours"),
+             Stat(value: $0.signedMoney, label: "Per hour", color: $0.tone)]
+        } ?? []
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 2) {
                 BigResult(cents: point?.total ?? (touched == 0 ? 0 : totals.net))
-                Text(point.map { "\($0.session.net!.signedMoney) on \($0.session.start.day), \($0.session.title)" }
-                    ?? (line.isEmpty ? period.none("finished sessions") : totals.count.counted("session")))
-                    .font(.subheadline).foregroundStyle(Color.dim).lineLimit(1)
+                Text(caption).font(.subheadline).foregroundStyle(Color.dim).lineLimit(1)
             }
             if !line.isEmpty {
-                TrendLine(title: "Running total by session", points: [.init(id: 0, value: 0, name: "Start", spoken: "$0")] + line.enumerated().map { i, point in
-                    .init(id: i + 1, value: Double(point.total) / 100, name: "\(point.session.start.day), \(point.session.title)",
-                          spoken: "\(point.session.net!.spokenResult), \(point.total.spokenResult) in total")
-                }, touched: $touched, isResult: true, ends: [line.count == 1 ? "" : line[0].session.start.day, line.last!.session.start.day],
-                          label: { Int(($0 * 100).rounded()).money })
+                TrendLine(title: "Running total by session", points: [start] + points, touched: $touched, isResult: true,
+                          ends: [line.count == 1 ? "" : line[0].session.start.day, line.last!.session.start.day], label: { Int(($0 * 100).rounded()).money })
                     .frame(height: 190)
-                StatRow(stats: [Stat(value: totals.moneyIn.money, label: "Money in"), Stat(value: totals.moneyOut.money, label: "Money out")]
-                    + (totals.perHour.map { [Stat(value: totals.hours.formatted(.number.precision(.fractionLength(totals.hours < 100 ? 0...1 : 0...0))), label: "Hours"),
-                                             Stat(value: $0.signedMoney, label: "Per hour", color: $0.tone)] } ?? []))
+                StatRow(stats: [Stat(value: totals.moneyIn.money, label: "Money in"), Stat(value: totals.moneyOut.money, label: "Money out")] + pace)
             }
             if stakes.count > 1 {
                 VStack(alignment: .leading, spacing: 8) {
@@ -123,6 +128,8 @@ private struct StakesChart: View {
 
     var body: some View {
         let rates = rows.map { $0.totals.perHour! }
+        // Room for the figures at the ends of the bars.
+        let left: CGFloat = rates.min()! < 0 ? 72 : 0, right: CGFloat = rates.max()! > 0 ? 72 : 0
         Chart {
             ForEach(rows.indices, id: \.self) { i in
                 BarMark(x: .value("Per hour", Double(rates[i]) / 100), y: .value("Stakes", rows[i].stakes), height: .fixed(14))
@@ -137,7 +144,7 @@ private struct StakesChart: View {
             RuleMark(x: .value("Zero", 0)).lineStyle(StrokeStyle(lineWidth: 1)).foregroundStyle(Color.ink.opacity(0.35)).accessibilityHidden(true)
         }
         .chartXAxis(.hidden)
-        .chartXScale(range: .plotDimension(startPadding: rates.min()! < 0 ? 72 : 0, endPadding: rates.max()! > 0 ? 72 : 0))
+        .chartXScale(range: .plotDimension(startPadding: left, endPadding: right))
         .chartYAxis {
             AxisMarks(preset: .extended, position: .leading) { mark in
                 AxisValueLabel(horizontalSpacing: 12) {
@@ -185,14 +192,16 @@ private struct SkillPart: View {
     private func trend(_ title: String, _ measure: @escaping ([Answer]) -> Double, includesZero: Bool = true, ends: [String] = [],
                        _ text: @escaping (Double) -> String) -> some View {
         // Weeks since the first one, so weeks without practice leave a gap of the right width.
-        let places = weeks.map { Int(($0.start.timeIntervalSince(weeks[0].start) / (7 * 86_400)).rounded()) }
+        let first = weeks[0].start, week: TimeInterval = 7 * 86_400
+        let places: [Int] = weeks.map { Int(($0.start.timeIntervalSince(first) / week).rounded()) }
         let marked = weeks[places.firstIndex { $0 == touched } ?? weeks.count - 1]
+        let points: [TrendLine.Point] = zip(places, weeks).map { place, week in
+            TrendLine.Point(id: place, value: measure(week.items), name: "Week of \(week.start.day)", spoken: text(measure(week.items)))
+        }
         return VStack(alignment: .leading, spacing: 8) {
             Stat(value: text(measure(marked.items)), label: "\(title), week of \(marked.start.formatted(.dateTime.month(.abbreviated).day()))")
             if weeks.count > 1 {
-                TrendLine(title: "\(title) by week", points: zip(places, weeks).map { place, week in
-                    .init(id: place, value: measure(week.items), name: "Week of \(week.start.day)", spoken: text(measure(week.items)))
-                }, touched: $touched, includesZero: includesZero, ends: ends, label: text)
+                TrendLine(title: "\(title) by week", points: points, touched: $touched, includesZero: includesZero, ends: ends, label: text)
                     .frame(height: ends.isEmpty ? 84 : 104)
             }
         }

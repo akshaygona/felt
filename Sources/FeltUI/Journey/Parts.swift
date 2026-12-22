@@ -90,14 +90,18 @@ struct TrendLine: View {
     let label: (Double) -> String
 
     var body: some View {
-        let marked = points.first { $0.id == touched } ?? points[points.count - 1]
-        let values = points.map(\.value) + (includesZero ? [0] : [])
-        let room = max((values.max()! - values.min()!) * 0.07, 0.001)
-        let low = values.min()! - room, high = values.max()! + room
-        let zero = high / (high - low)
-        let line = isResult ? [Gradient.Stop(color: .good, location: zero), .init(color: .bad, location: zero)] : [.init(color: .brass, location: 0)]
-        let wash = isResult ? [Gradient.Stop(color: .good.opacity(0.3), location: 0), .init(color: .good.opacity(0.03), location: zero),
-                               .init(color: .bad.opacity(0.03), location: zero), .init(color: .bad.opacity(0.3), location: 1)] : []
+        // Spelled out types and small steps, here and in the other views, because newer compilers give up without them.
+        let last = points[points.count - 1], marked = points.first { $0.id == touched } ?? last
+        let values: [Double] = points.map(\.value) + (includesZero ? [0] : [])
+        let lowest: Double = values.min()!, highest: Double = values.max()!
+        // Without a spread, three gridlines within a cent of each other would all say $0.
+        let room: Double = highest > lowest ? (highest - lowest) * 0.07 : isResult ? 10_00 : 0.01
+        let low = lowest - room, high = highest + room
+        let zero = CGFloat(high / (high - low))
+        let line: [Gradient.Stop] = isResult ? [.init(color: .good, location: zero), .init(color: .bad, location: zero)] : [.init(color: .brass, location: 0)]
+        let wash: [Gradient.Stop] = [.init(color: .good.opacity(0.3), location: 0), .init(color: .good.opacity(0.03), location: zero),
+                                     .init(color: .bad.opacity(0.03), location: zero), .init(color: .bad.opacity(0.3), location: 1)]
+        let places: ClosedRange<Int> = min(points[0].id, last.id - 1)...last.id
         VStack(spacing: 6) {
             Chart {
                 ForEach(points) { point in
@@ -135,8 +139,7 @@ struct TrendLine: View {
                 }
             }
             .chartYScale(domain: low...high)
-            .chartXScale(domain: min(points[0].id, points[points.count - 1].id - 1)...points[points.count - 1].id,
-                         range: .plotDimension(startPadding: 2, endPadding: 8))
+            .chartXScale(domain: places, range: .plotDimension(startPadding: 2, endPadding: 8))
             .chartXSelection(value: Binding { touched } set: { place in
                 touched = place.flatMap { place in points.min { abs($0.id - place) < abs($1.id - place) }?.id }
             })

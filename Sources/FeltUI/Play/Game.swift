@@ -490,14 +490,12 @@ extension TableSetup {
 }
 
 extension Int {
-    /// Reads typed money as cents: "12", "0.25", "12.5", "$1,200". Nil when it is not an amount.
+    /// Reads typed money as cents: "12", "0.25", "12.5", "$1,250.50". Nil when it is not an amount.
     init?(dollars text: String) {
-        let parts = text.replacing(Locale.current.decimalSeparator ?? ".", with: ".").filter { !"$, ".contains($0) }
-            .split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count <= 2, parts[0].count <= 7, parts.contains(where: { !$0.isEmpty }),
-              parts.joined().allSatisfy({ "0"..."9" ~= $0 }) else { return nil }
-        let cents = parts.count == 2 ? parts[1] : ""
-        guard cents.count <= 2 else { return nil }
-        self = (Int(parts[0]) ?? 0) * 100 + (Int(cents) ?? 0) * (cents.count == 1 ? 10 : 1)
+        let amount = /\$?([0-9]{1,3}(?:,[0-9]{3}){1,2}|[0-9]{0,7})(?:[.,]([0-9]{0,2}))?/
+        guard let match = text.filter({ !$0.isWhitespace }).wholeMatch(of: amount) else { return nil }
+        let whole = match.1.filter { $0 != "," }, cents = match.2 ?? ""
+        if whole.isEmpty, cents.isEmpty { return nil }
+        self = (Int(whole) ?? 0) * 100 + (Int((cents + "00").prefix(2)) ?? 0)
     }
 }

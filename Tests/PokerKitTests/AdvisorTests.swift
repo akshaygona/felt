@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import PokerKit
 
@@ -100,5 +101,99 @@ func hand(_ hole: String, players: Int = 6, button: Int = 0, stack: Int = 100_00
         #expect(graded.map(\.id) == [3, 8, 12, 15])
         #expect(graded.allSatisfy { $0.loss >= 0 })
         for grade in graded { #expect(played.events[grade.id] == .move(grade.move)) }
+    }
+}
+
+/// Stands in for the solver: gives a first answer at once, and the last one when it is opened or cancelled.
+private final class SlowSolver: @unchecked Sendable {
+    private let lock = NSLock()
+    private var asked: [Street] = []
+    private var isOpen = false
+
+    func open() { lock.withLock { isOpen = true } }
+    func count(_ street: Street) -> Int { lock.withLock { asked.count { $0 == street } } }
+
+    var advisor: Advisor {
+        Advisor(effort: .quick) { spot, _, progress in
+            self.lock.withLock { self.asked.append(spot.start.street) }
+            progress(self.answer(spot, worth: 1))
+            while !Task.isCancelled, !self.lock.withLock({ self.isOpen }) { usleep(1_000) }
+            return self.answer(spot, worth: 2)
+        }
+    }
+
+    /// Folding, calling, the smallest raise and the moves really made, all equally often. Everything but folding is worth `worth`.
+    private func answer(_ spot: Spot, worth: Float) -> RoundSolution {
+        RoundSolution(isEstimate: false) { path in
+            var state = spot.start
+            for move in path { guard (try? state.play(move)) != nil else { return nil } }
+            guard let seat = state.actor else { return nil }
+            var moves: [Move] = state.toCall(seat) > 0 ? [.fold, .call] : [.check]
+            if let least = state.raiseRange(seat)?.lowerBound { moves.append(.raise(to: least)) }
+            if spot.path.count > path.count, !moves.contains(spot.path[path.count]) { moves.append(spot.path[path.count]) }
+            let even = [Float](repeating: 1 / Float(moves.count), count: Combo.count)
+            return NodeStrategy(seat: seat, moves: moves, frequency: moves.map { _ in even },
+                                ev: moves.map { [Float](repeating: $0 == .fold ? 0 : worth, count: Combo.count) })
+        }
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct AdvisorPaceTests {
+    private let flop = "f,f,f,r250,f,c,Kh 7c 2s,k"
+    private let solver = SlowSolver()
+
+    private func first(_ advisor: Advisor, _ hand: Hand) async -> Advice? {
+        for await advice in advisor.advice(for: hand) { return advice }
+        return nil
+    }
+
+    @Test func tappingOnKeepsTheSameSolve() async throws {
+        let advisor = solver.advisor
+        let early = try #require(await first(advisor, hand("As Ah", flop)))
+        #expect(!early.isFinal && early.best.ev == 1)
+        solver.open()
+        let reply = try #require(await advisor.strategy(for: hand("As Ah", flop + ",r100")))
+        #expect(reply.seat == 2 && reply.ev[1][0] == 2)
+        #expect(solver.count(.preflop) == 1 && solver.count(.flop) == 1)
+    }
+
+    @Test func aSizeItDoesNotKnowIsSolvedAnew() async throws {
+        let advisor = solver.advisor
+        _ = try await first(advisor, hand("As Ah", flop))
+        solver.open()
+        #expect(try await advisor.strategy(for: hand("As Ah", flop + ",r350")) != nil)
+        #expect(solver.count(.flop) == 2)
+    }
+
+    @Test func theNextStreetDoesNotWaitForTheLastOne() async throws {
+        let advisor = solver.advisor
+        _ = try await first(advisor, hand("As Ah", flop))
+        let turn = try hand("As Ah", flop + ",k,9d,k")
+        #expect(await first(advisor, turn)?.isFinal == false)
+        #expect(solver.count(.flop) == 1 && solver.count(.turn) == 1)
+        // Going back to a flop that was cut short solves it properly after all.
+        _ = try await first(advisor, hand("As Ah", flop))
+        #expect(solver.count(.flop) == 2)
+    }
+
+    @Test func twoHandsTakeTurns() async throws {
+        let advisor = solver.advisor, one = try hand("As Ah", "f"), other = try hand("As Ah", stack: 50_00, "f")
+        async let a = advisor.strategy(for: one)
+        async let b = advisor.strategy(for: other)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(solver.count(.preflop) == 1)
+        solver.open()
+        let answers = await [a, b]
+        #expect(answers.allSatisfy { $0?.ev[1][0] == 2 })
+    }
+
+    @Test func whoeverStopsWaitingIsLetGo() async throws {
+        let advisor = solver.advisor, one = try hand("As Ah", "f"), other = try hand("As Ah", stack: 50_00, "f,f,f")
+        let work = Task { await advisor.strategy(for: one) }
+        try await Task.sleep(for: .milliseconds(20))
+        work.cancel()
+        #expect(await work.value == nil)
+        // Nobody needs the first hand any more, so the second one starts at once.
+        #expect(await first(advisor, other) != nil)
     }
 }
