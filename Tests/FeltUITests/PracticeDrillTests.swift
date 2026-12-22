@@ -98,6 +98,16 @@ import Testing
         }
     }
 
+    @Test func everyChartCanBeRead() async throws {
+        for situation in Situation.all(players: 6) {
+            let chart = try #require(await situation.chart(at: PracticeTable(), strategy: Coach.strategy), "\(situation.topic)")
+            for square in HandClass.all where chart.area(square) != nil {
+                #expect(chart.ev(square).allSatisfy(\.isFinite), "\(situation.topic) \(square) \(chart.ev(square))")
+                #expect(!chart.why(square).isEmpty)
+            }
+        }
+    }
+
     @Test func newSettingsReplaceAHandThatIsStillBeingDealt() async throws {
         let drill = HandDrill(seed: 1)
         let slow = Task { await drill.start(HandDrill.Setup(table: PracticeTable(players: 9)), store: store) }

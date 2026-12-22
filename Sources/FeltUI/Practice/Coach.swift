@@ -103,7 +103,7 @@ struct VerdictLine: View {
         VStack(alignment: .leading, spacing: 3) {
             Label(verdict.name, systemImage: verdict.symbol)
                 .font(.system(.title3, design: .rounded, weight: .bold))
-                .foregroundStyle(verdict.isRight ? Color.good : verdict == .inaccuracy ? .brass : .bad)
+                .foregroundStyle(verdict.color)
             Text(verdict == .best ? "Nothing given up." : loss == 0 ? "Worth the same as \(best.lowercased())." : "\(best) was better by \(loss.bb).")
                 .font(.subheadline).foregroundStyle(Color.dim)
         }

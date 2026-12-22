@@ -35,7 +35,7 @@ public struct Hand: Codable, Identifiable, Hashable, Sendable {
     /// Hole cards that are known, by seat: the hero's, and any that were shown.
     public var cards: [Int: [Card]] = [:]
     public private(set) var events: [Event] = []
-    /// The seats that won each of `state.pots`. Set it at showdown.
+    /// The seats that won each of `state.pots`. Set it at showdown, or earlier to skip the rest of the hand.
     public var winners: [[Int]]?
 
     public init(id: UUID = UUID(), date: Date = .now, seats: [Seat], button: Int, hero: Int,
@@ -96,10 +96,7 @@ public struct Hand: Codable, Identifiable, Hashable, Sendable {
     /// Cents won or lost by each seat, once the hand is finished.
     public var net: [Int]? {
         let state = state
-        switch state.phase {
-        case .over: return state.net(winners: state.pots.map { _ in state.alive })
-        case .showdown: return winners.map(state.net(winners:))
-        default: return nil
-        }
+        if state.phase == .over { return state.net(winners: state.pots.map { _ in state.alive }) }
+        return winners.map(state.net(winners:))
     }
 }

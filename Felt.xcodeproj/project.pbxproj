@@ -10,6 +10,7 @@
 		06C27539CCABCEF40C988F98 /* SmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E63BB0AD57B92F8D3B17CDC /* SmokeTests.swift */; };
 		67B79B145197802233EE2ADE /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5B2D7A9344792E2B7D3D0041 /* Assets.xcassets */; };
 		7AF8E4A2358C65B290214223 /* FeltUI in Frameworks */ = {isa = PBXBuildFile; productRef = 20C85C4EC6A33CC9C1EE8D60 /* FeltUI */; };
+		BEACAE27DEDE3FBE40FBFF32 /* PlayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55220D456DE70309A23AAC76 /* PlayTests.swift */; };
 		E48B0658E51D41865E65368A /* FeltApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E400B9D58F2B8AB63EA9BF9 /* FeltApp.swift */; };
 /* End PBXBuildFile section */
 
@@ -27,6 +28,7 @@
 		16A368FF64246CE7E046C7CA /* Felt.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Felt.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		1C9B86AB91A09F9779FF34CB /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		3E63BB0AD57B92F8D3B17CDC /* SmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokeTests.swift; sourceTree = "<group>"; };
+		55220D456DE70309A23AAC76 /* PlayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayTests.swift; sourceTree = "<group>"; };
 		5B2D7A9344792E2B7D3D0041 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		672243DC11938A48B31ED201 /* UITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = UITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		8E400B9D58F2B8AB63EA9BF9 /* FeltApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeltApp.swift; sourceTree = "<group>"; };
@@ -66,6 +68,7 @@
 		804D18568C241E03CC28DAE3 /* UITests */ = {
 			isa = PBXGroup;
 			children = (
+				55220D456DE70309A23AAC76 /* PlayTests.swift */,
 				3E63BB0AD57B92F8D3B17CDC /* SmokeTests.swift */,
 			);
 			path = UITests;
@@ -192,6 +195,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BEACAE27DEDE3FBE40FBFF32 /* PlayTests.swift in Sources */,
 				06C27539CCABCEF40C988F98 /* SmokeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
