@@ -94,7 +94,8 @@ struct TrendLine: View {
         let last = points[points.count - 1], marked = points.first { $0.id == touched } ?? last
         let values: [Double] = points.map(\.value) + (includesZero ? [0] : [])
         let lowest: Double = values.min()!, highest: Double = values.max()!
-        let room: Double = max((highest - lowest) * 0.07, 0.001)
+        // Without a spread, three gridlines within a cent of each other would all say $0.
+        let room: Double = highest > lowest ? (highest - lowest) * 0.07 : isResult ? 10_00 : 0.01
         let low = lowest - room, high = highest + room
         let zero = CGFloat(high / (high - low))
         let line: [Gradient.Stop] = isResult ? [.init(color: .good, location: zero), .init(color: .bad, location: zero)] : [.init(color: .brass, location: 0)]
