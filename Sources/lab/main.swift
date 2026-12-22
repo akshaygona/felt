@@ -1,3 +1,6 @@
 import PokerKit
 
-print("lab: nothing to run yet")
+switch CommandLine.arguments.dropFirst().first {
+case "pace": try await measurePace(tap: CommandLine.arguments.dropFirst(2).first.flatMap(Double.init) ?? 0.6)
+default: print("lab pace [seconds between taps]")
+}
