@@ -35,10 +35,12 @@ struct TableView: View {
                 let angle = Double.pi / 2 + 2 * Double.pi * Double((seat - hero + state.seatCount) % state.seatCount) / Double(state.seatCount)
                 let direction = CGPoint(x: cos(angle), y: sin(angle))
                 if state.bets[seat] > 0 {
+                    // The hero's cards make that seat taller, so its bet moves in to stay in sight.
+                    let reach = min(radius.height * 0.66, seat == hero ? radius.height - 64 : .infinity)
                     Text(state.bets[seat].money).figure(.footnote)
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(Color.black.opacity(0.45), in: .capsule)
-                        .position(x: center.x + direction.x * radius.width * 0.56, y: center.y + direction.y * radius.height * 0.66)
+                        .position(x: center.x + direction.x * radius.width * 0.56, y: center.y + direction.y * reach)
                 }
                 SeatView(state: state, seat: seat, name: names[seat], isHero: seat == hero, cards: cards[seat] ?? [], net: net?[seat])
                     .onTapGesture { onSeat?(seat) }

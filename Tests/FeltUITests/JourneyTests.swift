@@ -285,6 +285,16 @@ private struct Clock {
         #expect(hand.decisions[1].state.street == .flop && hand.isDeal(4) && !hand.isDeal(5))
     }
 
+    /// The hand page asks for one more betting round at a time and must end up with every decision.
+    @Test func gradesArriveRoundByRound() async throws {
+        let hand = try hand([100_00, 100_00, 100_00], hole: ["As Kd"], "r300,f,c,2c 7d 9h,k,r400,f")
+        #expect(hand.roundEnds == [3, 7])
+        let advisor = Advisor(effort: .quick)
+        var ids: [[Int]] = []
+        for end in hand.roundEnds { ids.append(await advisor.review(hand.first(end)).map(\.id)) }
+        #expect(ids == [[0], [0, 5]] && ids.last == hand.decisions.map(\.id))
+    }
+
     /// Every hand the rules allow can be told: one line per event, and an ending once somebody has won.
     @Test func anyHandCanBeTold() throws {
         var random = SystemRandomNumberGenerator()

@@ -86,6 +86,9 @@ extension Hand {
         return if case .deal = events[index - 1] { true } else { false }
     }
 
+    /// How many events there are at the end of each betting round.
+    var roundEnds: [Int] { events.indices.filter { isDeal($0 + 1) } + [events.count] }
+
     /// The hero's moves, by place in `events`, each with the table just before it.
     var decisions: [(id: Int, state: HandState, move: Move)] {
         events.indices.compactMap { i in

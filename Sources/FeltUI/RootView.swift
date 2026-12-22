@@ -2,14 +2,15 @@ import SwiftUI
 
 public struct RootView: View {
     @State private var store: Store
+    @State private var tab = "Play"
 
     public init(store: Store? = nil) { _store = State(initialValue: store ?? Store()) }
 
     public var body: some View {
-        TabView {
-            PlayScreen().tabItem { Label("Play", systemImage: "suit.spade.fill") }
-            PracticeScreen().tabItem { Label("Practice", systemImage: "target") }
-            JourneyScreen().tabItem { Label("Journey", systemImage: "chart.line.uptrend.xyaxis") }
+        TabView(selection: $tab) {
+            PlayScreen().tabItem { Label("Play", systemImage: "suit.spade.fill") }.tag("Play")
+            PracticeScreen().tabItem { Label("Practice", systemImage: "target") }.tag("Practice")
+            JourneyScreen(practise: { tab = "Practice" }).tabItem { Label("Journey", systemImage: "chart.line.uptrend.xyaxis") }.tag("Journey")
         }
         .environment(store)
         .tint(.brass)
