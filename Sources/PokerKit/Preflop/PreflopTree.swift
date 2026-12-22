@@ -131,7 +131,9 @@ struct PreflopTree {
         // The most that can go in: a stack nobody can match does not count.
         let mine = state.bets[seat] + state.stacks[seat]
         let deep = min(mine, state.alive.filter { $0 != seat }.map { state.bets[$0] + state.stacks[$0] }.max() ?? 0)
-        let isFirstIn = line.raises == 0 && line.callers.isEmpty
+        let isFirstIn = line.raises == 0 && line.callers.isEmpty, range = state.raiseRange(seat)
+        // Two raises in, on a line that did not happen: then all-in or fold is close enough.
+        let isWhatIf = line.step == nil && line.raises > 1
 
         var moves: [Move] = []
         if state.toCall(seat) == 0 {
@@ -142,22 +144,24 @@ struct PreflopTree {
             let isCold = line.inside & 1 << seat == 0
             // Few hands gain by cold calling, and every seat that may do it multiplies the tree. So the cutoff, the button
             // and the small blind can, while fewer than two others did, and the big blind whenever it ends the betting. The
-            // seat that has to decide right now always can.
+            // seat that has to decide right now always can, and so can one that is not able to raise: aces must not have to fold.
             let isLate = (seat - state.button + 1 + seatCount) % seatCount < 3, isNow = line.step == path.count
             let hasRoom = line.raises == 0 ? line.joined < 1 : line.raises == 1 && isLate && line.callers.count < 2
-            if planned == .call || (isFirstIn ? isSmallBlind && deep > 15 * bb : isNow || !isCold || hasRoom || endsBetting(state)) {
-                moves.append(.call)
-            }
+            let mayCall = isFirstIn ? isSmallBlind && deep > 15 * bb : isNow || !isWhatIf && (!isCold || hasRoom || endsBetting(state))
+            if planned == .call || mayCall || range == nil { moves.append(.call) }
         }
 
-        guard let range = state.raiseRange(seat) else { return moves }
+        guard let range else { return moves }
         if case .raise = planned {
             moves.append(planned!)
             return moves
         }
         let size = usualRaise(state, seat, line, deep: deep, isSmallBlind: isSmallBlind)
         // A raise that puts in a third of the stack commits it, so it may as well be all of it.
-        let isCommitted = Double(size) > 0.35 * Double(deep) || (line.raises == 0 && deep <= 15 * bb) || size >= range.upperBound
+        // So does a raise by a new player over a raise, a call and another raise.
+        let isFourth = line.raises == 2 && line.inside & 1 << seat == 0 && line.step != path.count
+            && state.alive.count { line.inside & 1 << $0 != 0 } > 2
+        let isCommitted = Double(size) > 0.35 * Double(deep) || (line.raises == 0 && deep <= 15 * bb) || size >= range.upperBound || isFourth || isWhatIf
         if !isCommitted { moves.append(.raise(to: size)) }
         if isCommitted || (line.raises == 0 && deep <= 25 * bb) || (line.raises == 1 && deep <= 30 * bb) {
             moves.append(.raise(to: range.upperBound))

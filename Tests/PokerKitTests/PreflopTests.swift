@@ -36,7 +36,7 @@ private struct Table {
         guard let node = solution.node(path) else { return }
         var sums = [Float](repeating: 0, count: 1326)
         for (m, move) in node.moves.enumerated() {
-            #expect(node.ev[m].allSatisfy(\.isFinite), "worth after \(path + [move])")
+            #expect(node.ev[m].allSatisfy { $0.isFinite }, "worth after \(path + [move])")
             #expect(node.frequency[m].allSatisfy { $0 >= 0 && $0 <= 1.0001 }, "how often after \(path + [move])")
             if move == .fold { #expect(node.ev[m].allSatisfy { abs($0) < 0.5 }, "folding is worth nothing after \(path)") }
             for c in 0..<1326 { sums[c] += node.frequency[m][c] }
@@ -71,6 +71,52 @@ private func folds(_ count: Int) -> [Move] { [Move](repeating: .fold, count: cou
         #expect(abs(try table.percent([.raise(to: stack * 100)]) { $0 == .call } - call) < 2)
     }
 
+    /// Facing a jam there is nothing left to play, so calling is worth exactly the equity against the jamming hands.
+    @Test func callingAJamIsWorthItsEquity() throws {
+        let table = Table(seats: 2, stack: 10), jam = Move.raise(to: 1000)
+        let first = try #require(table.solution.node([])), reply = try #require(table.solution.node([jam]))
+        let jams = first.frequency[try #require(first.moves.firstIndex(of: jam))], call = reply.ev[try #require(reply.moves.firstIndex(of: .call))]
+        for hand in HandClass.all {
+            var met: Float = 0, won: Float = 0
+            for other in HandClass.all {
+                let pair = hand.index * 169 + other.index, weight = jams[other.combos[0]] * ClassEquity.chance[pair]
+                met += weight
+                won += weight * ClassEquity.share[pair]
+            }
+            #expect(abs(call[hand.combos[0]] - (won / met * 2000 - 900)) < 3, "\(hand)")
+        }
+    }
+
+    /// Practice grades by worth, so the move a chart shows most must not be clearly worse than another one.
+    @Test func theUsualMoveIsWorthTheMost() throws {
+        let table = Table(seats: 6)
+        func check(_ path: [Move], reach: [Float]) throws {
+            let node = try #require(table.solution.node(path))
+            for hand in HandClass.all where reach[hand.combos[0]] > 0.01 {
+                let combo = hand.combos[0], usual = node.moves.indices.max { node.frequency[$0][combo] < node.frequency[$1][combo] }!
+                let missed = node.ev.map { $0[combo] }.max()! - node.ev[usual][combo]
+                #expect(missed < 10, "\(hand) after \(path): \(node.moves[usual]) gives up \(missed) cents")
+            }
+        }
+        let all = [Float](repeating: 1, count: 1326)
+        for opener in 0..<5 {
+            let first = folds(opener), node = try #require(table.solution.node(first)), open = try #require(node.moves.last)
+            try check(first, reach: all)
+            for seat in opener + 1..<6 {
+                let path = first + [open] + folds(seat - opener - 1)
+                try check(path, reach: all)
+                let raise = try #require(table.solution.node(path)?.moves.last { isRaise($0) })
+                try check(path + [raise] + folds(5 - seat), reach: #require(node.frequency.last))
+            }
+        }
+    }
+
+    @Test func nobodyCanAct() {
+        let table = Table(stacks: [50, 100])
+        #expect(table.start.actor == nil && table.solution.node([]) == nil)
+        #expect(PreflopSolver.rounds(nodes: 0, .full) > 0 && PreflopSolver.rounds(nodes: 5_000_000, .quick) > 0)
+    }
+
     /// The windows are the published solver ranges without rake, a little widened.
     @Test func openingRanges() throws {
         for (seats, windows) in [(6, [15...21, 18...26, 26...32, 39...48]), (9, [9...14, 10...16, 12...18, 15...21, 18...25, 25...32, 39...48])] {
@@ -99,6 +145,7 @@ private func folds(_ count: Int) -> [Move] { [Move](repeating: .fold, count: cou
         }
         // The big blind gets a price, so it plays more hands than anyone, and more against wider ranges.
         let defence = try (0..<4).map { try table.percent(folds($0) + [.raise(to: 250)] + folds(4 - $0)) { $0 != .fold } }
+        #expect(try table.folds("22", folds(3) + [.raise(to: 250), .fold]) < 0.5, "deuces call the button")
         #expect(defence == defence.sorted() && defence[0] > 20 && defence[3] < 65, "\(defence)")
         // Against a 3-bet the opener gives up about half, keeps the best, and small pairs do not call off a quarter of the stack.
         let threeBet = folds(3) + [.raise(to: 250), .fold, .raise(to: 1150)]
@@ -144,21 +191,30 @@ private func folds(_ count: Int) -> [Move] { [Move](repeating: .fold, count: cou
         // Ten big blinds to go: play far less than against a normal open.
         let big = Table(seats: 6, path: [.raise(to: 1000)]), normal = Table(seats: 6)
         try big.check([.raise(to: 1000)], depth: 3)
-        #expect(try big.percent([.raise(to: 1000)]) { $0 != .fold } < normal.percent([.raise(to: 250)]) { $0 != .fold })
-        #expect(try big.folds("AA", [.raise(to: 1000)]) == 0 && big.folds("A9o", [.raise(to: 1000)]) > 0.95)
+        let wild = try big.percent([.raise(to: 1000)]) { $0 != .fold }, usual = try normal.percent([.raise(to: 250)]) { $0 != .fold }
+        #expect(wild < usual)
+        #expect(try big.folds("AA", [.raise(to: 1000)]) == 0)
+        #expect(try big.folds("A9o", [.raise(to: 1000)]) > 0.95)
+
+        // Everybody all-in, and stacks smaller than the big blind.
+        let jam: [Move] = [.raise(to: 10_00), .raise(to: 20_00), .call, .call], all = Table(stacks: [10_00, 20_00, 8_00, 15_00], path: jam)
+        for count in 0..<jam.count { try all.check(Array(jam.prefix(count)), depth: 1) }
+        try Table(stacks: [60, 90, 30, 100_00, 75], ante: 10).check([], depth: 5)
 
         // A squeeze after two callers, at a full table of ten.
         let squeeze: [Move] = [.raise(to: 300), .call, .call, .raise(to: 1600)]
         let ten = Table(seats: 10, path: squeeze)
         try ten.check(squeeze, depth: 3)
-        #expect(try ten.folds("KK", squeeze) == 0 && ten.folds("T9o", squeeze) > 0.99)
+        #expect(try ten.folds("KK", squeeze) == 0)
+        #expect(try ten.folds("T9o", squeeze) > 0.99)
     }
 
-    /// Nobody should limp here, but when it happened the likely hands are the ones that lose least, not any two cards.
-    @Test func oddMovesStillTellSomething() throws {
+    /// Hardly any hand should limp here, but when it happened the likely ones are those that lose least, not any two cards.
+    @Test func realCallsStillTellSomething() throws {
         let table = Table(seats: 6, path: [.call])
         let limp = { try table.plays($0, []) { $0 == .call } }
-        #expect(try limp("77") > 3 * limp("72o") && limp("77") < 0.1)
+        #expect(try limp("77") > 3 * limp("72o"))
+        #expect(try limp("77") < 0.1)
     }
 
     @Test func sameTableSameAnswer() throws {

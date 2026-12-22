@@ -6,12 +6,13 @@ enum PreflopSolver {
     static func solve(_ spot: Spot, effort: Effort) -> RoundSolution {
         let tree = PreflopTree(spot), training = Training(tree, spot)
         // A cancelled answer is still used to guess what everyone holds, so it gets a few rounds too.
-        // Full tables have big trees, and there an answer in time is worth more than the last bit of precision.
-        let rounds = min(200, 800_000 / tree.nodes.count) / (effort == .quick ? 2 : 1)
-        for round in 1...rounds where round <= 5 || !Task.isCancelled { training.improve(round) }
+        for round in 1...rounds(nodes: tree.nodes.count, effort) where round <= 5 || !Task.isCancelled { training.improve(round) }
         training.finish()
         return RoundSolution(isEstimate: spot.start.alive.count > 2) { training.node($0) }
     }
+
+    /// Full tables have big trees, and there an answer in time is worth more than the last bit of precision.
+    static func rounds(nodes: Int, _ effort: Effort) -> Int { max(10, min(400, 1_000_000 / max(1, nodes)) / (effort == .quick ? 2 : 1)) }
 }
 
 extension Training {
@@ -26,11 +27,12 @@ extension Training {
         let edges = edgeRange(index)
         let worth = edges.map { edge in (0..<169).map { ev(edge, $0) } }
         var often = edges.map { edge in (0..<169).map { frequency(edge, $0) } }
-        // Somebody really made this move, but nobody should. Then the hands that lose least by it are the likely ones.
-        if let odd = edges.firstIndex(where: { tree.edges[$0].isPlanned }).map({ $0 - edges.lowerBound }), often[odd].reduce(0, +) < 2 {
+        // Somebody really called here. People call more than they should, mostly with hands that lose little by it, and
+        // whoever guesses their cards from this answer needs to know.
+        if let called = edges.firstIndex(where: { tree.edges[$0].isPlanned && tree.edges[$0].move == .call }).map({ $0 - edges.lowerBound }) {
             for i in 0..<169 {
-                let loss = 1 + 2 * (worth.map { $0[i] }.max()! - worth[odd][i]) / bigBlind, slip = 0.08 / (loss * loss * loss * loss)
-                for k in often.indices { often[k][i] = often[k][i] * (1 - slip) + (k == odd ? slip : 0) }
+                let loss = 1 + 2 * (worth.map { $0[i] }.max()! - worth[called][i]) / bigBlind, slip = 0.08 / (loss * loss * loss * loss)
+                for k in often.indices { often[k][i] = often[k][i] * (1 - slip) + (k == called ? slip : 0) }
             }
         }
         func combos(_ values: [Float]) -> [Float] { Self.square.map { values[$0] } }
@@ -79,6 +81,8 @@ private final class Training: @unchecked Sendable {
     fileprivate let bigBlind: Float
     private let regret: Hands
     private let total: Hands
+    /// How likely each node was, added up over the rounds with the fading of the gains (x) and of the losses (y).
+    private let weight: UnsafeMutablePointer<SIMD2<Float>>
     private let start: [Hands]
     private let nodes: UnsafeMutablePointer<PreflopTree.Node>
     private let edges: UnsafeMutablePointer<PreflopTree.Edge>
@@ -87,7 +91,6 @@ private final class Training: @unchecked Sendable {
     private let stakes: UnsafeMutablePointer<PreflopTree.Stake>
     private let shelfSize: Int
     private var shelves: [Hands] = []
-    private var rounds: Float = 1
     private let lock = NSLock()
 
     init(_ tree: PreflopTree, _ spot: Spot) {
@@ -96,6 +99,8 @@ private final class Training: @unchecked Sendable {
         bigBlind = Float(spot.start.bigBlind)
         regret = Self.hands(tree.edges.count)
         total = Self.hands(tree.edges.count)
+        weight = .allocate(capacity: max(tree.nodes.count, 1))
+        weight.initialize(repeating: .zero, count: tree.nodes.count)
         func copy<T>(_ array: [T]) -> UnsafeMutablePointer<T> {
             let memory = UnsafeMutablePointer<T>.allocate(capacity: max(array.count, 1))
             memory.initialize(from: array, count: array.count)
@@ -115,7 +120,7 @@ private final class Training: @unchecked Sendable {
     deinit {
         for memory in [regret, total] + start + shelves { memory.deallocate() }
         edges.deinitialize(count: tree.edges.count)
-        nodes.deallocate(); edges.deallocate(); leaves.deallocate(); pots.deallocate(); stakes.deallocate()
+        weight.deallocate(); nodes.deallocate(); edges.deallocate(); leaves.deallocate(); pots.deallocate(); stakes.deallocate()
     }
 
     private static func hands(_ count: Int) -> Hands {
@@ -127,33 +132,47 @@ private final class Training: @unchecked Sendable {
     func frequency(_ edge: Int, _ square: Int) -> Float { total[edge * wides + square >> 4][square & 15] }
     func ev(_ edge: Int, _ square: Int) -> Float { regret[edge * wides + square >> 4][square & 15] }
 
-    /// Regrets and strategies of early rounds fade, because they were answers to bad opponents.
+    /// Regrets and strategies of early rounds fade, because they were answers to bad opponents. Losses fade fastest, so
+    /// that a move which only looked bad at first gets another chance.
     func improve(_ round: Int) {
-        let kept = Float(round - 1) / Float(round)
-        run(Pass(self, gainKept: kept, totalKept: kept * kept, round: Float(round)))
-        rounds = Float(round)
+        let t = Float(round - 1), kept = t / Float(round)
+        run(Pass(self, round: Float(round), gainKept: t * t.squareRoot() / (t * t.squareRoot() + 1), totalKept: kept * kept))
     }
 
-    /// Averages the strategy over all rounds, drops noise, and works out what every move is worth against it.
+    /// Turns the sum of all rounds into frequencies, and works out what every move is worth against them when you play
+    /// the rest of the hand well. The sum still holds old mistakes, so moves that turn out clearly worse are dropped.
     func finish() {
         for node in tree.nodes {
             let edges = Int(node.firstEdge)..<Int(node.firstEdge + node.edgeCount)
             for i in 0..<wides {
                 // The tiny part makes hands that never get here fold.
-                var sum = Wide(repeating: 1e-30), rest = Wide.zero
                 total[edges.lowerBound * wides + i] += 1e-30
-                for edge in edges { sum += total[edge * wides + i] }
-                for edge in edges {
-                    let share = total[edge * wides + i] / sum
-                    total[edge * wides + i] = share.replacing(with: 0, where: share .< 0.03)
-                    rest += total[edge * wides + i]
-                }
-                for edge in edges { total[edge * wides + i] /= rest }
+                normalise(edges, i)
+                for edge in edges { total[edge * wides + i].replace(with: 0, where: total[edge * wides + i] .< 0.03) }
+                normalise(edges, i)
             }
         }
-        run(Pass(self, gainKept: 0, totalKept: 0, round: rounds, isFinal: true))
+        run(Pass(self, round: 0, gainKept: 0, totalKept: 0, isFinal: true))
+        for node in tree.nodes {
+            let edges = Int(node.firstEdge)..<Int(node.firstEdge + node.edgeCount)
+            for i in 0..<wides {
+                let best = edges.reduce(Wide(repeating: -.infinity)) { pointwiseMax($0, regret[$1 * wides + i]) }
+                for edge in edges {
+                    let worth = regret[edge * wides + i], often = total[edge * wides + i]
+                    // The tiny part is for hands that never made a good move: they get the best one.
+                    total[edge * wides + i] = often.replacing(with: 0, where: worth .< best - bigBlind / 20)
+                        .replacing(with: often + 1e-30, where: worth .== best)
+                }
+                normalise(edges, i)
+            }
+        }
         for shelf in shelves { shelf.deallocate() }
         shelves = []
+    }
+
+    private func normalise(_ edges: Range<Int>, _ i: Int) {
+        let sum = edges.reduce(Wide.zero) { $0 + total[$1 * wides + i] }
+        for edge in edges { total[edge * wides + i] /= sum }
     }
 
     private func run(_ pass: Pass) {
@@ -183,19 +202,20 @@ private final class Training: @unchecked Sendable {
         private let count: Int
         private let bigBlind: Float
         private let regret: Hands, total: Hands
+        private let weight: UnsafeMutablePointer<SIMD2<Float>>
         private let nodes: UnsafeMutablePointer<PreflopTree.Node>
         private let edges: UnsafeMutablePointer<PreflopTree.Edge>
         private let leaves: UnsafeMutablePointer<PreflopTree.Leaf>
         private let pots: UnsafeMutablePointer<PreflopTree.Pot>
         private let stakes: UnsafeMutablePointer<PreflopTree.Stake>
         private let combos = tables.combos, extra = tables.extra, extraReraised = tables.extraReraised
-        private let gainKept: Float, totalKept: Float, round: Float, isFinal: Bool
+        private let round: Float, gainKept: Float, totalKept: Float, isFinal: Bool
 
-        init(_ training: Training, gainKept: Float, totalKept: Float, round: Float, isFinal: Bool = false) {
+        init(_ training: Training, round: Float, gainKept: Float, totalKept: Float, isFinal: Bool = false) {
             self.training = training
-            (count, bigBlind, regret, total) = (training.seats, training.bigBlind, training.regret, training.total)
+            (count, bigBlind, regret, total, weight) = (training.seats, training.bigBlind, training.regret, training.total, training.weight)
             (nodes, edges, leaves, pots, stakes) = (training.nodes, training.edges, training.leaves, training.pots, training.stakes)
-            (self.gainKept, self.totalKept, self.round, self.isFinal) = (gainKept, totalKept, round, isFinal)
+            (self.round, self.gainKept, self.totalKept, self.isFinal) = (round, gainKept, totalKept, isFinal)
         }
 
         /// `all` is how likely this line is for each hand you may hold, counting every seat. Writes what the hand is worth,
@@ -206,7 +226,7 @@ private final class Training: @unchecked Sendable {
             defer { shelf.used = mark }
             let others = shelf.take(), play = shelf.take(moves), reach = shelf.take(moves), worth = shelf.take(moves * count)
             for i in 0..<wides { others[i] = all[i] / table[me].chance[i] }
-            choose(node, others, table[me].reach, play, reach)
+            choose(node, weight[index].y, table[me].reach, play, reach)
 
             if node.size > 100 {
                 nonisolated(unsafe) let table = table, others = others, reach = reach, worth = worth
@@ -219,26 +239,26 @@ private final class Training: @unchecked Sendable {
                 for k in 0..<moves { follow(node, k, table, others, reach, worth, &shelf) }
             }
 
+            // What the hand is worth from here on: with the strategy of this round, and in the end with the best move.
             let average = shelf.take()
-            for i in 0..<wides { average[i] = .zero }
+            for i in 0..<wides { average[i] = isFinal ? Wide(repeating: -.infinity) : .zero }
             for k in 0..<moves {
                 let mine = worth + (k * count + me) * wides, play = play + k * wides
                 if edges[first + k].move == .fold { for i in 0..<wides { mine[i] = others[i] * -node.paid } }
-                for i in 0..<wides { average[i].addProduct(play[i], mine[i]) }
-            }
-            for k in 0..<moves {
-                let mine = worth + (k * count + me) * wides, play = play + k * wides, own = table[me].reach
-                let regret = regret + (first + k) * wides, total = total + (first + k) * wides
                 if isFinal {
-                    for i in 0..<wides { regret[i] = mine[i] / others[i] + node.paid }
+                    for i in 0..<wides { average[i] = pointwiseMax(average[i], mine[i]) }
                 } else {
-                    for i in 0..<wides {
-                        let old = regret[i]
-                        let kept = pointwiseMax(old, .zero) * gainKept + pointwiseMin(old, .zero)
-                        regret[i] = kept + (mine[i] - average[i])
-                        total[i] = (total[i] * totalKept).addingProduct(own[i], play[i])
-                    }
+                    for i in 0..<wides { average[i].addProduct(play[i], mine[i]) }
                 }
+            }
+            if isFinal {
+                for k in 0..<moves {
+                    let mine = worth + (k * count + me) * wides, regret = regret + (first + k) * wides
+                    let isFold = edges[first + k].move == .fold
+                    for i in 0..<wides { regret[i] = isFold ? .zero : mine[i] / others[i] + node.paid }
+                }
+            } else {
+                learn(index, others, table[me].reach, play, worth + me * wides, average, shelf.take())
             }
             var waiting = node.waiting
             while waiting != 0 {
@@ -248,6 +268,33 @@ private final class Training: @unchecked Sendable {
                 if seat == me { for i in 0..<wides { result[i] = average[i] }; continue }
                 for i in 0..<wides { result[i] = worth[seat * wides + i] }
                 for k in 1..<max(moves, 1) { for i in 0..<wides { result[i] += worth[(k * count + seat) * wides + i] } }
+            }
+        }
+
+        /// Adds this round to the regret and to the average strategy. In round one everyone plays at random, so every line
+        /// is likely; later a line may only happen by slips. That first round would outweigh all the others for good, so the
+        /// past never counts for more than if the line had always been as likely as it is now.
+        private func learn(_ index: Int, _ others: Hands, _ own: UnsafePointer<Wide>, _ play: Hands, _ worth: Hands, _ average: Hands, _ kept: Hands) {
+            let node = nodes[index], moves = Int(node.edgeCount)
+            let regret = regret + Int(node.firstEdge) * wides, total = total + Int(node.firstEdge) * wides
+            var sum = Wide.zero
+            for i in 0..<wides { sum.addProduct(others[i], combos[i]) }
+            let now = add(sum) / 1326, past = min(1, round * now / weight[index].x)
+            // Losses fade fast, so a move that only looked bad at first gets another chance.
+            let gainKept = gainKept * past, lossKept = 0.5 * past
+            weight[index] = weight[index] * SIMD2(gainKept, lossKept) + now
+            for i in 0..<wides {
+                var sum = Wide(repeating: 1e-30)
+                for k in 0..<moves { sum += total[k * wides + i] }
+                kept[i] = pointwiseMin(round * own[i] / sum, Wide(repeating: 1)) * totalKept
+            }
+            for k in 0..<moves {
+                let mine = worth + k * count * wides, play = play + k * wides, regret = regret + k * wides, total = total + k * wides
+                for i in 0..<wides {
+                    let old = regret[i]
+                    regret[i] = pointwiseMax(old, .zero) * gainKept + pointwiseMin(old, .zero) * lossKept + (mine[i] - average[i])
+                    total[i] = (total[i] * kept[i]).addingProduct(own[i], play[i])
+                }
             }
         }
 
@@ -261,8 +308,12 @@ private final class Training: @unchecked Sendable {
             next.update(from: table, count: count)
             var size = Wide.zero
             for i in 0..<wides { size.addProduct(reach[i], combos[i]) }
+            // A move that was really made is a fact, so from here on it does not matter how unlikely it was. Five odd moves
+            // in a row would otherwise be too rare for a Float. Earlier seats get the likelihood back with the results.
+            let share = edge.isPlanned ? add(size) / 1326 : 1
+            if edge.isPlanned { for i in 0..<wides { reach[i] /= share } }
             // A combo that makes up less than a hundred-thousandth of the range is left out.
-            let least = add(size) * 1e-5
+            let least = add(size) / share * 1e-5
             for i in 0..<wides { range[i] = pointwiseMax(reach[i] - least, .zero) }
             spread(range, into: chance)
             // The last term only matters many slips deep, where the product would vanish.
@@ -274,15 +325,20 @@ private final class Training: @unchecked Sendable {
             } else {
                 settle(leaves[Int(~edge.child)], next, all, wanted: node.waiting | 1 << node.seat, out, &shelf)
             }
+            if edge.isPlanned {
+                for seat in 0..<count where node.waiting >> seat & 1 == 1 && seat != node.seat {
+                    for i in 0..<wides { out[seat * wides + i] *= share }
+                }
+            }
         }
 
         /// Regret matching. `play` is the strategy, `reach` how often each hand gets past this node with each move, slips included.
-        private func choose(_ node: PreflopTree.Node, _ others: Hands, _ own: UnsafePointer<Wide>, _ play: Hands, _ reach: Hands) {
+        private func choose(_ node: PreflopTree.Node, _ weight: Float, _ own: UnsafePointer<Wide>, _ play: Hands, _ reach: Hands) {
             let moves = Int(node.edgeCount), regret = regret + Int(node.firstEdge) * wides, total = total + Int(node.firstEdge) * wides
+            // Losing half a big blind makes a slip sixteen times rarer, and losing two or more 625 times.
+            let scale = 2 / (bigBlind * max(weight, 1e-30))
             for i in 0..<wides {
                 var sum = Wide.zero, slips = Wide.zero
-                // Losing half a big blind makes a slip sixteen times rarer, and losing two or more 625 times.
-                let scale = 2 / (others[i] * bigBlind * round)
                 for k in 0..<moves {
                     let old = regret[k * wides + i]
                     let value = (isFinal ? total[k * wides + i] : pointwiseMax(old, .zero)) + 1e-30
@@ -416,9 +472,10 @@ private func spread(_ range: UnsafePointer<Wide>, into chance: Hands) {
         let own = from.loadUnaligned(fromByteOffset: row * 52, as: Wide.self)
         to.storeBytes(of: (own + (everything - ranks[row]) - ranks) * (1 / 1225), toByteOffset: row * 52, as: Wide.self)
     }
-    // Padding must stay harmless in products and divisions.
+    // 169 hands end at lane 8 of the last group. The padding after it must stay harmless in divisions.
+    let last = chance[wides - 1][8]
     chance[wides - 1].highHalf = SIMD8(repeating: 1)
-    chance[wides - 1][7] = 1
+    chance[wides - 1][8] = last
 }
 
 /// How much of a range each hand beats all-in.
