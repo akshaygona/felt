@@ -9,13 +9,19 @@ private struct Table {
     let solution: RoundSolution
     let path: [Move]
 
-    init(stacks: [Int], ante: Int = 0, path: [Move] = [], effort: Effort = .full) {
-        start = HandState(stacks: stacks, button: 0, smallBlind: 50, bigBlind: 100, ante: ante, chip: 50)
-        solution = Solver.solve(Spot(start: start, ranges: [HandRange](repeating: .full, count: stacks.count), path: path), effort: effort)
+    init(start: HandState, path: [Move], effort: Effort = .full) {
+        self.start = start
         self.path = path
+        solution = Solver.solve(Spot(start: start, ranges: [HandRange](repeating: .full, count: start.seatCount), path: path), effort: effort)
     }
 
-    init(seats: Int, stack: Int = 100, path: [Move] = []) { self.init(stacks: [Int](repeating: stack * 100, count: seats), path: path) }
+    init(stacks: [Int], button: Int = 0, ante: Int = 0, chip: Int = 50, path: [Move] = []) {
+        self.init(start: HandState(stacks: stacks, button: button, smallBlind: 50, bigBlind: 100, ante: ante, chip: chip), path: path)
+    }
+
+    init(seats: Int, stack: Int = 100, path: [Move] = [], effort: Effort = .full) {
+        self.init(start: HandState(stacks: [Int](repeating: stack * 100, count: seats), button: 0, smallBlind: 50, bigBlind: 100, chip: 50), path: path, effort: effort)
+    }
 
     /// How often a hand makes each kind of move after `path`, from 0 to 1.
     func plays(_ hand: String, _ path: [Move], _ isWanted: (Move) -> Bool) throws -> Double {
@@ -38,7 +44,7 @@ private struct Table {
         for (m, move) in node.moves.enumerated() {
             #expect(node.ev[m].allSatisfy { $0.isFinite }, "worth after \(path + [move])")
             #expect(node.frequency[m].allSatisfy { $0 >= 0 && $0 <= 1.0001 }, "how often after \(path + [move])")
-            if move == .fold { #expect(node.ev[m].allSatisfy { abs($0) < 0.5 }, "folding is worth nothing after \(path)") }
+            if move == .fold { #expect(node.ev[m].allSatisfy { $0 == 0 }, "folding is worth nothing after \(path)") }
             for c in 0..<1326 { sums[c] += node.frequency[m][c] }
         }
         #expect(sums.allSatisfy { abs($0 - 1) < 0.001 }, "the moves after \(path) add up to 1")
@@ -155,6 +161,20 @@ private func folds(_ count: Int) -> [Move] { [Move](repeating: .fold, count: cou
     }
 
     /// K8s must not be an open where K9s is a fold. Wheel aces are the exception every solver makes.
+    /// Short stacks open all-in too, and nobody can raise that. An early version let some seats only fold then.
+    @Test(arguments: [2, 6, 9, 10], [10, 20, 40, 100, 200]) func acesNeverFoldToAnOpen(seats: Int, stack: Int) throws {
+        let table = Table(seats: seats, stack: stack, effort: .quick)
+        for opener in 0..<seats - 1 {
+            for open in try #require(table.solution.node(folds(opener))).moves where isRaise(open) {
+                for seat in opener + 1..<seats {
+                    let path = folds(opener) + [open] + folds(seat - opener - 1), node = try #require(table.solution.node(path))
+                    #expect(node.moves.contains(.call), "seat \(seat) against \(open) from seat \(opener)")
+                    for hand in ["AA", "KK"] { #expect(try table.folds(hand, path) == 0, "\(hand) in seat \(seat) against \(open) from seat \(opener)") }
+                }
+            }
+        }
+    }
+
     @Test(arguments: [6, 9]) func nothingDominatedIsPlayedAlone(seats: Int) throws {
         let table = Table(seats: seats), ranks = Array("23456789TJQKA")
         for seat in 0..<seats - 1 {
@@ -207,6 +227,55 @@ private func folds(_ count: Int) -> [Move] { [Move](repeating: .fold, count: cou
         try ten.check(squeeze, depth: 3)
         #expect(try ten.folds("KK", squeeze) == 0)
         #expect(try ten.folds("T9o", squeeze) > 0.99)
+    }
+
+    /// An early version called or went all-in here at a loss of up to hundreds of dollars: in the first round everyone plays at
+    /// random, and in lines this rare nothing that was learned later could outweigh it.
+    @Test func rareLinesDoNotBurnMoney() throws {
+        let a: [Move] = [.call, .call, .raise(to: 5064), .raise(to: 15413), .call]
+        #expect(try Table(stacks: [100_00, 250_00, 100_00], button: 1, chip: 25, path: a).folds("94o", a) == 1)
+        let b: [Move] = [.fold, .call, .raise(to: 10000), .fold, .call, .call, .call]
+        #expect(try Table(stacks: [250_00, 40, 100_00, 100_00, 40, 100_00, 3_00, 25_00, 100_00, 3_00], chip: 1, path: b).folds("KJs", b) == 1)
+        let c: [Move] = [.call, .call, .raise(to: 10000), .fold, .call, .call, .call, .call, .call, .call]
+        #expect(try Table(stacks: [1000_00, 40, 100_00, 25_00, 40, 25_00, 1000_00, 25_00, 100_00, 100_00], button: 7, chip: 25, path: c).folds("J8s", c) == 1)
+    }
+
+    /// Nobody plays these lines on purpose, but somebody will, and the answer at the end still has to make sense.
+    @Test func thirtyRandomLines() throws {
+        var dice = SplitMix(state: 7), count = 0
+        while count < 30 {
+            let seats = Int.random(in: 2...10, using: &dice), sizes = [40, 3_00, 12_00, 25_00, 60_00, 100_00, 100_00, 250_00, 1000_00]
+            let stacks = (0..<seats).map { _ in sizes.randomElement(using: &dice)! }, chip = [1, 25, 50].randomElement(using: &dice)!
+            let start = HandState(stacks: stacks, button: Int.random(in: 0..<seats, using: &dice), smallBlind: 50, bigBlind: 100, chip: chip)
+            var state = start, path: [Move] = []
+            for _ in 0..<Int.random(in: 1...seats + 3, using: &dice) {
+                guard let seat = state.actor else { break }
+                var moves: [Move] = state.toCall(seat) == 0 ? [.check] : [.fold, .call, .call]
+                if let range = state.raiseRange(seat) {
+                    let pot = min(range.upperBound, max(range.lowerBound, state.pot + state.toMatch))
+                    moves += [.raise(to: Int.random(in: range, using: &dice)), .raise(to: Int.random(in: range.lowerBound...pot, using: &dice)), .raise(to: pot)]
+                }
+                var next = state
+                let move = moves.randomElement(using: &dice)!
+                try next.play(move)
+                guard next.actor != nil else { break }
+                state = next
+                path.append(move)
+            }
+            guard state.actor != nil else { continue }
+            count += 1
+            let line = "\(stacks), button \(start.button), \(path)", limit = max(10, 0.02 * Float(state.pot))
+            let spot = Spot(start: start, ranges: [HandRange](repeating: .full, count: seats), path: path)
+            #expect(PreflopTree(spot).nodes.count < 20_000, "\(line)")
+            let table = Table(start: start, path: path, effort: .quick)
+            try table.check(path, depth: 0)
+            let node = try #require(table.solution.node(path), "\(line)")
+            for hand in HandClass.all {
+                let combo = hand.combos[0], usual = node.moves.indices.max { node.frequency[$0][combo] < node.frequency[$1][combo] }!
+                let best = node.ev.map { $0[combo] }.max()!, worth = node.ev[usual][combo]
+                #expect(best - worth < limit && worth > -limit, "\(hand): \(node.moves[usual]) is worth \(worth), the best \(best); \(line)")
+            }
+        }
     }
 
     /// Hardly any hand should limp here, but when it happened the likely ones are those that lose least, not any two cards.

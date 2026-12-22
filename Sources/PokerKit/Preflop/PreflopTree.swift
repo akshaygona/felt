@@ -21,6 +21,8 @@ struct PreflopTree {
         var isShown = false
         /// The move that was really made here.
         var isPlanned = false
+        /// A real limp by the first player in. No chart plans one, so it only happens as a slip.
+        var isOdd = false
     }
 
     /// The end of the betting. Money is split over the pots, and each pot over the seats that can win it.
@@ -91,7 +93,8 @@ struct PreflopTree {
         nodes.append(Node(seat: Int32(seat), firstEdge: Int32(first), edgeCount: Int32(moves.count),
                           paid: Float(state.paid[seat]), waiting: line.acted & alive))
         let planned = line.step.flatMap { $0 < path.count ? path[$0] : nil }
-        edges += moves.map { Edge(move: $0, isPlanned: $0 == planned) }
+        let isFirstIn = line.raises == 0 && line.callers.isEmpty
+        edges += moves.map { Edge(move: $0, isPlanned: $0 == planned, isOdd: $0 == .call && isFirstIn && !maySmallBlindLimp(state, seat) && moves.count > 2) }
         for (k, move) in moves.enumerated() {
             // When the first player in did not fold, nothing that follows from folding matters to anyone.
             if move == .fold, let planned, planned != .fold, line.acted & alive == 0 {
@@ -131,9 +134,15 @@ struct PreflopTree {
         // The most that can go in: a stack nobody can match does not count.
         let mine = state.bets[seat] + state.stacks[seat]
         let deep = min(mine, state.alive.filter { $0 != seat }.map { state.bets[$0] + state.stacks[$0] }.max() ?? 0)
-        let isFirstIn = line.raises == 0 && line.callers.isEmpty, range = state.raiseRange(seat)
-        // Two raises in, on a line that did not happen: then all-in or fold is close enough.
-        let isWhatIf = line.step == nil && line.raises > 1
+        let isFirstIn = line.raises == 0 && line.callers.isEmpty, isNew = line.inside & 1 << seat == 0
+        let range = state.raiseRange(seat)
+        // The seat that decides right now, and everyone who really put money in, has all its moves.
+        let isReal = line.step == path.count || (planned != nil && planned != .fold)
+        // Big pots that hardly ever happen would be most of the tree. All-in or fold is close enough there: with two raises
+        // in on a line that did not happen or with four players, and with three raises in with three.
+        let crowd = state.alive.count { line.inside & 1 << $0 != 0 }
+        let isCrowded = crowd > 3 || (crowd > 2 && line.raises > 2)
+        let isRare = !isReal && line.raises > 1 && (line.step == nil || isCrowded)
 
         var moves: [Move] = []
         if state.toCall(seat) == 0 {
@@ -141,14 +150,16 @@ struct PreflopTree {
             moves.append(.check)
         } else {
             moves.append(.fold)
-            let isCold = line.inside & 1 << seat == 0
-            // Few hands gain by cold calling, and every seat that may do it multiplies the tree. So the cutoff, the button
-            // and the small blind can, while fewer than two others did, and the big blind whenever it ends the betting. The
-            // seat that has to decide right now always can, and so can one that is not able to raise: aces must not have to fold.
-            let isLate = (seat - state.button + 1 + seatCount) % seatCount < 3, isNow = line.step == path.count
-            let hasRoom = line.raises == 0 ? line.joined < 1 : line.raises == 1 && isLate && line.callers.count < 2
-            let mayCall = isFirstIn ? isSmallBlind && deep > 15 * bb : isNow || !isWhatIf && (!isCold || hasRoom || endsBetting(state))
-            if planned == .call || mayCall || range == nil { moves.append(.call) }
+            // Every seat that may call multiplies the tree. So any seat can be the first to call an open and the last three
+            // before the big blind can follow a limper, but nobody new comes after that, except to end the betting.
+            let isLate = (seat - state.button + 1 + seatCount) % seatCount < 3
+            let isOpen = line.raises == 0 ? line.joined < 1 && isLate : line.raises == 1 && crowd == 1
+            let hasRoom = !isNew || (line.step != nil && isOpen) || endsBetting(state)
+            let mayCall = isFirstIn ? maySmallBlindLimp(state, seat) : isReal || (!isRare && hasRoom)
+            // Who cannot raise has to be able to call, or aces would fold to an all-in.
+            // shortcut: in a re-raised pot only the first new caller can, enough until somebody asks what the second should do.
+            let isStuck = range == nil && (!isNew || line.raises == 1 || line.callers.isEmpty)
+            if planned == .call || mayCall || isStuck { moves.append(.call) }
         }
 
         guard let range else { return moves }
@@ -157,16 +168,19 @@ struct PreflopTree {
             return moves
         }
         let size = usualRaise(state, seat, line, deep: deep, isSmallBlind: isSmallBlind)
-        // A raise that puts in a third of the stack commits it, so it may as well be all of it.
-        // So does a raise by a new player over a raise, a call and another raise.
-        let isFourth = line.raises == 2 && line.inside & 1 << seat == 0 && line.step != path.count
-            && state.alive.count { line.inside & 1 << $0 != 0 } > 2
-        let isCommitted = Double(size) > 0.35 * Double(deep) || (line.raises == 0 && deep <= 15 * bb) || size >= range.upperBound || isFourth || isWhatIf
+        // A raise that puts in a third of the stack commits it, so it may as well be all of it. The same goes for a new
+        // player over two raises.
+        let isBig = Double(size) > 0.35 * Double(deep) || size >= range.upperBound || (line.raises == 0 && deep <= 15 * bb)
+        let isCommitted = isBig || isRare || (!isReal && isNew && line.raises == 2)
         if !isCommitted { moves.append(.raise(to: size)) }
         if isCommitted || (line.raises == 0 && deep <= 25 * bb) || (line.raises == 1 && deep <= 30 * bb) {
             moves.append(.raise(to: range.upperBound))
         }
         return moves
+    }
+
+    private func maySmallBlindLimp(_ state: HandState, _ seat: Int) -> Bool {
+        seat == (seatCount == 2 ? state.button : (state.button + 1) % seatCount) && state.bets[seat] + state.stacks[seat] > 15 * state.bigBlind
     }
 
     private func endsBetting(_ state: HandState) -> Bool {
