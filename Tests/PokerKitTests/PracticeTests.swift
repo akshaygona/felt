@@ -46,8 +46,8 @@ enum Toy {
     }
 }
 
-private func deal(_ seed: UInt64, players: Int = 6, depth: Int = 100, focus: Focus = .whole, topic: String? = nil, memory: Memory = Memory()) async -> Deal? {
-    await Deal.next(at: PracticeTable(players: players, depth: depth), focus: focus, topic: topic, memory: memory, seed: seed, strategy: Toy.solve)
+private func deal(_ seed: UInt64, players: Int = 6, depth: Int = 100, focus: Focus = .whole, topic: String? = nil, memory: Memory = Memory()) async -> PracticeHand? {
+    await PracticeHand.next(at: PracticeTable(players: players, depth: depth), focus: focus, topic: topic, memory: memory, seed: seed, strategy: Toy.solve)
 }
 
 @Suite struct PracticeHandTests {
@@ -291,7 +291,7 @@ private func deal(_ seed: UInt64, players: Int = 6, depth: Int = 100, focus: Foc
         #expect(await firstRepeat(memory, focus: .preflop) == nil)
     }
 
-    private func firstRepeat(_ memory: Memory, focus: Focus) async -> Deal? {
+    private func firstRepeat(_ memory: Memory, focus: Focus) async -> PracticeHand? {
         for seed in UInt64(0)..<12 { if let deal = await deal(seed, focus: focus, memory: memory), deal.isRepeat { return deal } }
         return nil
     }

@@ -86,7 +86,6 @@ extension View {
 }
 
 extension Verdict {
-    var color: Color { isRight ? .good : self == .inaccuracy ? .brass : .bad }
     var symbol: String { isRight ? "checkmark.circle.fill" : self == .inaccuracy ? "exclamationmark.circle.fill" : "xmark.circle.fill" }
     /// Right answers are a light tap, wrong ones cannot be missed.
     var haptic: SensoryFeedback { isRight ? .selection : .error }
@@ -104,7 +103,7 @@ struct VerdictLine: View {
         VStack(alignment: .leading, spacing: 3) {
             Label(verdict.name, systemImage: verdict.symbol)
                 .font(.system(.title3, design: .rounded, weight: .bold))
-                .foregroundStyle(verdict.color)
+                .foregroundStyle(verdict.isRight ? Color.good : verdict == .inaccuracy ? .brass : .bad)
             Text(verdict == .best ? "Nothing given up." : loss == 0 ? "Worth the same as \(best.lowercased())." : "\(best) was better by \(loss.bb).")
                 .font(.subheadline).foregroundStyle(Color.dim)
         }

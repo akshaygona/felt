@@ -6,7 +6,7 @@ public enum Focus: String, CaseIterable, Sendable {
 }
 
 /// A practice hand being played. `hand` is what the hero can see. The other cards stay in `holes` until showdown.
-public struct Deal: Sendable {
+public struct PracticeHand: Sendable {
     public private(set) var hand: Hand
     public private(set) var isOver = false
     /// The hero missed this very decision before, and it is being asked again.
@@ -19,7 +19,7 @@ public struct Deal: Sendable {
     /// thinking about. With a `topic`, that decision is about exactly this.
     /// Nil when the work was cancelled, or when the topic did not come up.
     public static func next(at table: PracticeTable, focus: Focus = .whole, topic: String? = nil, memory: Memory, seed: UInt64,
-                            strategy: StrategySource) async -> Deal? {
+                            strategy: StrategySource) async -> PracticeHand? {
         var random = SplitMix(state: seed)
         if Bool.random(using: &random) {
             for question in memory.due where question.hasPrefix(table.prefix) {
@@ -58,13 +58,13 @@ public struct Deal: Sendable {
     }
 
     private static func deal(_ line: Line, holding old: Combo? = nil, focus: Focus, memory: Memory, strategy: StrategySource,
-                             using random: inout SplitMix) async -> Deal? {
+                             using random: inout SplitMix) async -> PracticeHand? {
         let state = line.hand.state
         guard let hero = state.actor, let node = await strategy(line.hand) else { return nil }
         let chosen = old == nil ? line.cards(at: node, memory: memory, using: &random) : old
         guard let mine = chosen, let hand = line.hand(holding: mine),
               let holes = line.holes(of: state.alive.filter { $0 != hero }, besides: mine.cards + state.board, using: &random) else { return nil }
-        return Deal(hand: hand, isRepeat: old != nil, focus: focus, holes: holes, random: random)
+        return PracticeHand(hand: hand, isRepeat: old != nil, focus: focus, holes: holes, random: random)
     }
 
     /// Plays the hero's move and then everybody else, until the hero has to act again or the hand is over.

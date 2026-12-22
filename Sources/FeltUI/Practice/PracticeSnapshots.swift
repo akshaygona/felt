@@ -12,26 +12,26 @@ extension Snapshots {
         return [
             Shot("practice-home-new") { phone { PracticeHome(answers: [], settings: PracticeSettings()) { _ in } } },
             Shot("practice-home", size: CGSize(width: 393, height: 1500)) { phone { PracticeHome(answers: history, settings: PracticeSettings()) { _ in } } },
-            Shot("practice-hands", wait: 2) { hands(nil) },
-            Shot("practice-hands-flop", wait: 2) { hands(flop) },
-            Shot("practice-hands-wrong", wait: 2) { hands(flop) { worst($0) } },
-            Shot("practice-hands-right", wait: 2) { hands(flop) { $0.best.move } },
-            Shot("practice-hands-end", wait: 2) { hands(river) { _ in .call } },
-            Shot("practice-hands-nine", wait: 2) { hands(nil, players: 9) },
-            Shot("practice-hands-wrong-small", wait: 2, size: small) { hands(flop, isSmall: true) { worst($0) } },
-            Shot("practice-hands-wrong-tight", wait: 2, size: tight) { hands(flop, isSmall: true) { worst($0) } },
-            Shot("practice-preflop", wait: 2) { preflop("6-100-f,f,f,r250,f-KhTd") },
-            Shot("practice-preflop-right", wait: 2) { preflop("6-100-f,f,f,r250,f-KhTd") { $0.best.move } },
-            Shot("practice-preflop-wrong", wait: 2) { preflop("6-100-f,f,f,r250,f-KhTd") { worst($0) } },
-            Shot("practice-preflop-nine", wait: 2) { preflop("9-100-r250,f,f,f,f,r750,f,f-AsQs", players: 9) },
-            Shot("practice-preflop-wrong-small", wait: 2, size: small) { preflop("6-100-f,f,f,r250,f-KhTd", isSmall: true) { worst($0) } },
-            Shot("practice-preflop-wrong-tight", wait: 2, size: tight) { preflop("6-100-f,f,f,r250,f-KhTd", isSmall: true) { worst($0) } },
-            Shot("practice-charts", wait: 2) { phone("Charts") { settled(ChartsScreen(topic: "BB vs BTN open", square: HandClass("KTo"))) } },
-            Shot("practice-charts-small", wait: 2, size: small) { phone("Charts", isSmall: true) { settled(ChartsScreen(topic: "CO open vs BTN 3-bet")) } },
-            Shot("practice-paint", wait: 2) { paint { drill, chart in fill(drill, chart, mistakes: true) } },
-            Shot("practice-paint-marked", wait: 2) { paint { drill, chart in fill(drill, chart, mistakes: true); drill.check(at: PracticeTable(), store: store()) } },
-            Shot("practice-paint-passed", wait: 2) { paint { drill, chart in fill(drill, chart, mistakes: false); drill.check(at: PracticeTable(), store: store()) } },
-            Shot("practice-paint-tight", wait: 2, size: tight) { paint(isSmall: true) { drill, chart in fill(drill, chart, mistakes: true); drill.check(at: PracticeTable(), store: store()) } },
+            Shot("practice-hands") { hands(nil) },
+            Shot("practice-hands-flop") { hands(flop) },
+            Shot("practice-hands-wrong") { hands(flop) { worst($0) } },
+            Shot("practice-hands-right") { hands(flop) { $0.best.move } },
+            Shot("practice-hands-end") { hands(river) { _ in .call } },
+            Shot("practice-hands-nine") { hands(nil, players: 9) },
+            Shot("practice-hands-wrong-small", size: small) { hands(flop, isSmall: true) { worst($0) } },
+            Shot("practice-hands-wrong-tight", size: tight) { hands(flop, isSmall: true) { worst($0) } },
+            Shot("practice-preflop") { preflop("6-100-f,f,f,r250,f-KhTd") },
+            Shot("practice-preflop-right") { preflop("6-100-f,f,f,r250,f-KhTd") { $0.best.move } },
+            Shot("practice-preflop-wrong") { preflop("6-100-f,f,f,r250,f-KhTd") { worst($0) } },
+            Shot("practice-preflop-nine") { preflop("9-100-r250,f,f,f,f,r750,f,f-AsQs", players: 9) },
+            Shot("practice-preflop-wrong-small", size: small) { preflop("6-100-f,f,f,r250,f-KhTd", isSmall: true) { worst($0) } },
+            Shot("practice-preflop-wrong-tight", size: tight) { preflop("6-100-f,f,f,r250,f-KhTd", isSmall: true) { worst($0) } },
+            Shot("practice-charts", wait: 1) { phone("Charts") { settled(ChartsScreen(topic: "BB vs BTN open", square: HandClass("KTo"))) } },
+            Shot("practice-charts-small", wait: 1, size: small) { phone("Charts", isSmall: true) { settled(ChartsScreen(topic: "CO open vs BTN 3-bet")) } },
+            Shot("practice-paint") { paint { drill, chart in fill(drill, chart, mistakes: true) } },
+            Shot("practice-paint-marked") { paint { drill, chart in fill(drill, chart, mistakes: true); drill.check(at: PracticeTable(), store: store()) } },
+            Shot("practice-paint-passed") { paint { drill, chart in fill(drill, chart, mistakes: false); drill.check(at: PracticeTable(), store: store()) } },
+            Shot("practice-paint-tight", size: tight) { paint(isSmall: true) { drill, chart in fill(drill, chart, mistakes: true); drill.check(at: PracticeTable(), store: store()) } },
             Shot("practice-numbers") { numbers(.potOdds, 3) },
             Shot("practice-numbers-outs") { numbers(.outs, 4, picks: false) },
             Shot("practice-numbers-winner") { numbers(.winner, 5, picks: true) },
@@ -69,30 +69,36 @@ extension Snapshots {
     /// A drill starts with a missed question or with a new one, depending on the seed.
     private static let (repeatSeed, newSeed) = (UInt64(3), UInt64(1))
 
+    /// Lets the solver finish, however slow this machine is.
+    private static func wait(for isReady: () -> Bool) {
+        let end = Date.now + 300
+        while !isReady(), .now < end { RunLoop.main.run(until: .now + 0.02) }
+    }
+
     private static func hands(_ question: String?, players: Int = 6, isSmall: Bool = false, answer: ((Advice) -> Move)? = nil) -> some View {
-        let drill = HandDrill(seed: question == nil ? newSeed : repeatSeed)
-        Task {
-            while drill.advice == nil { try? await Task.sleep(for: .milliseconds(20)) }
-            if let answer { drill.choose(answer(drill.advice!), flows: false) }
+        let drill = HandDrill(seed: question == nil ? newSeed : repeatSeed), store = store(missing: question)
+        Task { await drill.start(HandDrill.Setup(table: PracticeTable(players: players)), store: store) }
+        wait { drill.advice != nil }
+        if let answer {
+            drill.choose(answer(drill.advice!), flows: false)
+            if question?.contains("r600") == true || drill.picked == .fold { wait { drill.ending != nil } }
         }
-        return phone("Play hands", isSmall: isSmall) { settled(HandsScreen(drill: drill), players: players) }.environment(store(missing: question))
+        return phone("Play hands", isSmall: isSmall) { settled(HandsScreen(drill: drill), players: players) }.environment(store)
     }
 
     private static func preflop(_ question: String, players: Int = 6, isSmall: Bool = false, answer: ((Advice) -> Move)? = nil) -> some View {
-        let drill = PreflopDrill(seed: repeatSeed)
-        Task {
-            while drill.question == nil { try? await Task.sleep(for: .milliseconds(20)) }
-            if let answer { drill.choose(answer(drill.question!.advice), flows: false) }
-        }
-        return phone("Preflop", isSmall: isSmall) { settled(PreflopScreen(drill: drill), players: players) }.environment(store(missing: question))
+        let drill = PreflopDrill(seed: repeatSeed), store = store(missing: question), table = PracticeTable(players: players)
+        Task { await drill.start(PreflopDrill.Setup(table: table, situations: Situation.all(players: players)), store: store) }
+        wait { drill.question != nil }
+        if let answer { drill.choose(answer(drill.question!.advice), flows: false) }
+        return phone("Preflop", isSmall: isSmall) { settled(PreflopScreen(drill: drill), players: players) }.environment(store)
     }
 
     private static func paint(isSmall: Bool = false, _ work: @escaping (PaintDrill, RangeChart) -> Void) -> some View {
         let drill = PaintDrill(Situation.all(players: 6).first { $0.topic == "BB vs BTN open" }!)
-        Task {
-            while drill.chart == nil { try? await Task.sleep(for: .milliseconds(20)) }
-            work(drill, drill.chart!)
-        }
+        Task { await drill.load(at: PracticeTable()) }
+        wait { drill.chart != nil }
+        work(drill, drill.chart!)
         return phone("Paint the range", isSmall: isSmall) { settled(PaintScreen(drill: drill)) }.environment(store())
     }
 

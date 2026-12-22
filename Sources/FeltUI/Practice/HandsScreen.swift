@@ -11,16 +11,16 @@ import SwiftUI
 
     /// A hand stopped at my turn, with the advice for it, or a finished one.
     struct Step: Sendable {
-        let deal: Deal
+        let deal: PracticeHand
         let advice: Advice?
     }
 
-    private(set) var deal: Deal?
+    private(set) var deal: PracticeHand?
     private(set) var advice: Advice?
     /// My answer, until the next decision.
     private(set) var picked: Move?
     /// The finished hand, when my answer ended it.
-    private(set) var ending: Deal?
+    private(set) var ending: PracticeHand?
     /// Big blinds given up in this hand.
     private(set) var loss = 0.0
     /// How many events of the hand the last question already told.
@@ -111,7 +111,7 @@ import SwiftUI
         if let best = step.advice?.best.move { look(ahead: best, in: step.deal) }
     }
 
-    private func look(ahead move: Move, in deal: Deal) {
+    private func look(ahead move: Move, in deal: PracticeHand) {
         ahead?.step.cancel()
         ahead = (move, Task.detached(priority: .userInitiated) {
             var next = deal
@@ -125,7 +125,7 @@ import SwiftUI
         let setup = setup ?? Setup(), answers = store?.answers ?? [], seed = seed ?? .random(in: 0 ... .max)
         self.seed = self.seed.map { $0 + 1 }
         return Task.detached(priority: .userInitiated) {
-            guard let deal = await Deal.next(at: setup.table, focus: setup.focus, topic: setup.topic, memory: Memory(answers), seed: seed, strategy: Coach.strategy)
+            guard let deal = await PracticeHand.next(at: setup.table, focus: setup.focus, topic: setup.topic, memory: Memory(answers), seed: seed, strategy: Coach.strategy)
             else { return nil }
             return await Coach.advice(for: deal.hand).map { Step(deal: deal, advice: $0) }
         }
@@ -184,7 +184,7 @@ struct HandsScreen: View {
         .animation(.snappy, value: drill.ending == nil)
     }
 
-    @ViewBuilder private func hand(_ deal: Deal, _ advice: Advice) -> some View {
+    @ViewBuilder private func hand(_ deal: PracticeHand, _ advice: Advice) -> some View {
         let hand = deal.hand
         if let move = drill.picked {
             ScrollView {
@@ -250,7 +250,7 @@ struct HandsScreen: View {
 
     /// The hands that were shown, how it ended for me, and what my decisions cost. The cards decide the first two,
     /// only I decide the last.
-    private func result(_ end: Deal) -> some View {
+    private func result(_ end: PracticeHand) -> some View {
         let hand = end.hand, net = end.result
         let cost = Int((drill.loss * 100).rounded())
         return VStack(spacing: 10) {
