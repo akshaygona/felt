@@ -163,12 +163,20 @@ final class Game: Identifiable {
 
     func play(_ move: Move) {
         let isMine = state.actor == hand.hero
+        chosen = nil
         guard (try? session.current!.play(move)) != nil else { return }
         guard isMine, timing == .afterChoice else { return changed() }
-        // The advice for the table before this move keeps coming in.
         chosen = move
         taps += 1
         store.save(session)
+        // The answer keeps coming in. Only a raise to a size it does not cover needs the round solved with that size in it.
+        guard case .raise = move, advice?.options.contains(where: { $0.move == move }) != true else { return }
+        work?.cancel()
+        let hand = hand, advisor = advisor
+        work = Task {
+            let graded = await advisor.review(hand).last
+            if !Task.isCancelled, let graded { advice = graded.advice }
+        }
     }
 
     /// Leaves the answer that was shown after my move.

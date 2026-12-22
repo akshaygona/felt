@@ -17,15 +17,15 @@ struct TableView: View {
             let size = proxy.size
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let radius = CGSize(width: size.width / 2 - 43, height: size.height / 2 - 34)
-            Ellipse()
+            Capsule()
                 .fill(Color.baize.gradient)
-                .overlay(Ellipse().strokeBorder(Color.black.opacity(0.35), lineWidth: 8))
+                .overlay(Capsule().strokeBorder(Color.black.opacity(0.35), lineWidth: 8))
                 .padding(.horizontal, 30)
                 .padding(.vertical, 26)
             VStack(spacing: 6) {
                 HStack(spacing: 4) {
                     ForEach(0..<5, id: \.self) { i in
-                        CardView(card: i < state.board.count ? state.board[i] : nil, width: 32)
+                        CardView(card: i < state.board.count ? state.board[i] : nil, width: 32).accessibilityHidden(i >= state.board.count)
                     }
                 }
                 Text("Pot \(state.pot.money)").figure(.headline).foregroundStyle(Color.ink)
@@ -45,9 +45,15 @@ struct TableView: View {
         .foregroundStyle(Color.ink)
     }
 
-    /// Everyone sits evenly around the table, but the hero's wider seat always keeps some room on both sides.
+    /// Everyone sits evenly around the table, with some extra room beside the hero's wider seat. Nine and ten players
+    /// only fit in rows: three down each side and the rest along the top.
     private func direction(of seat: Int) -> CGPoint {
         let count = state.seatCount, place = (seat - hero + count) % count
+        if count > 8, place > 0 {
+            let side = [0.95, 0.3, -0.35], top = count == 9 ? [-0.31, 0.31] : [-0.61, 0, 0.61]
+            let seats = side.map { CGPoint(x: -1, y: $0) } + top.map { CGPoint(x: $0, y: -1) } + side.reversed().map { CGPoint(x: 1, y: $0) }
+            return seats[min(place, seats.count) - 1]
+        }
         let gap = max(360 / Double(count), 47)
         let step = (360 - 2 * gap) / Double(max(1, count - 2))
         let angle = (90 + (place == 0 ? 0 : gap + Double(place - 1) * step)) * .pi / 180
@@ -55,7 +61,7 @@ struct TableView: View {
     }
 }
 
-/// Name and stack, with the position on the top edge and this round's bet on the edge that faces the pot.
+/// Name and stack, with the position and this round's bet on the top edge.
 private struct SeatView: View {
     let state: HandState
     let seat: Int
@@ -73,7 +79,7 @@ private struct SeatView: View {
             if !cards.isEmpty {
                 HStack(spacing: 2) { ForEach(cards) { CardView(card: $0, width: 24) } }
             }
-            VStack(spacing: 1) {
+            VStack(spacing: 0) {
                 Text(name).font(.system(size: 12, weight: .semibold))
                 if let net {
                     Text(net.signedMoney).font(number).foregroundStyle(net > 0 ? Color.good : net < 0 ? Color.bad : Color.dim)
@@ -87,17 +93,16 @@ private struct SeatView: View {
             .frame(maxWidth: .infinity)
         }
         .padding(.horizontal, 6)
-        .frame(width: Self.width(cards: cards.count), height: 42)
+        .frame(width: Self.width(cards: cards.count), height: 44)
         .background(Color.panel, in: .rect(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(isActing ? Color.brass : Color.ink.opacity(isHero ? 0.3 : 0.12), lineWidth: isActing ? 2.5 : 1))
-        .overlay(alignment: isHero ? .topLeading : .top) {
-            badge(state.position(seat), ink: isDealer ? .page : isHero ? .brass : .dim, color: isDealer ? .brass : .page)
-                .offset(x: isHero ? 8 : 0, y: -9)
-        }
-        .overlay(alignment: isHero ? .topTrailing : .bottom) {
-            if state.bets[seat] > 0, net == nil {
-                badge(state.bets[seat].money, ink: .page, color: .ink).offset(x: isHero ? -8 : 0, y: isHero ? -9 : 9)
+        .overlay(alignment: .top) {
+            HStack(spacing: 3) {
+                badge(state.position(seat), ink: isDealer ? .page : isHero ? .brass : .dim, color: isDealer ? .brass : .page)
+                if state.bets[seat] > 0, net == nil { badge(state.bets[seat].money, ink: .page, color: .ink) }
             }
+            .fixedSize()
+            .offset(y: -11)
         }
         .opacity(state.folded[seat] ? 0.45 : 1)
         .contentShape(.rect)
@@ -120,7 +125,7 @@ private struct SeatView: View {
         Text(text).font(.system(size: 11, weight: .heavy, design: .rounded).monospacedDigit())
             .fixedSize()
             .foregroundStyle(ink)
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 6)
             .frame(height: 17)
             .background(color, in: .capsule)
             .overlay(Capsule().strokeBorder(Color.ink.opacity(0.12)))

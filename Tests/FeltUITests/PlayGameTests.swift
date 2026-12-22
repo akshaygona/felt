@@ -268,7 +268,8 @@ extension Game {
         game.run("r300")
         #expect(game.step == .answer && game.chosen == .raise(to: 300) && game.hand.events.count == 1)
         try await wait { game.advice != nil }
-        #expect(game.asked == asked)
+        #expect(game.asked == asked && game.step == .answer)
+        #expect(!game.tap(1) && game.step == .act(1))  // going on by tapping the table closes the answer too
         game.undo()
         #expect(game.step == .act(0) && game.chosen == nil && game.hand.events.isEmpty)
         game.run("c")

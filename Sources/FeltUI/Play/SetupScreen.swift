@@ -29,7 +29,7 @@ struct SetupScreen: View {
                 section("Players", "Clockwise, starting with you. D has the dealer button first.") {
                     PlayerRows(players: $setup.players, hero: setup.hero, button: $setup.button) { player in
                         Button { setup.players.removeAll { $0.id == player.id } } label: {
-                            Image(systemName: "minus.circle.fill").font(.title3).frame(width: 36, height: 44).contentShape(.rect)
+                            Image(systemName: "minus.circle.fill").font(.title3).frame(width: 32, height: 44).contentShape(.rect)
                         }
                         .buttonStyle(.plain).foregroundStyle(Color.dim).accessibilityLabel("Remove \(player.name)")
                     }
@@ -140,7 +140,7 @@ struct PlayerRows<Controls: View>: View {
                             Text("D").font(.system(size: 14, weight: .black, design: .rounded)).foregroundStyle(isDealer ? Color.page : .dim)
                                 .frame(width: 28, height: 28).background(isDealer ? Color.brass : .clear, in: .circle)
                                 .overlay(Circle().strokeBorder(Color.dim.opacity(isDealer ? 0 : 0.5)))
-                                .frame(width: 34, height: 44).contentShape(.rect)
+                                .frame(width: 30, height: 44).contentShape(.rect)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("\(player.name) has the dealer button first").accessibilityAddTraits(isDealer ? .isSelected : [])
@@ -151,8 +151,8 @@ struct PlayerRows<Controls: View>: View {
                             MoneyField(label: "\(player.name), chips", cents: $player.stack).field()
                         }
                     }
-                    .frame(width: 104)
-                    if isMe, button != nil { Color.clear.frame(width: 36) } else { controls(player) }
+                    .frame(width: 96)
+                    if isMe, button != nil { Color.clear.frame(width: 32) } else { controls(player) }
                     if isMe {
                         Image(systemName: "person.fill").foregroundStyle(Color.brass).frame(width: 30).accessibilityLabel("You")
                     } else {

@@ -42,7 +42,7 @@ struct PlayersSheet: View {
                             Button("Remove", systemImage: "trash", role: .destructive) { players.removeAll { $0.id == player.id } }
                         }
                     } label: {
-                        Image(systemName: "ellipsis").font(.headline).foregroundStyle(Color.ink).frame(width: 36, height: 44).contentShape(.rect)
+                        Image(systemName: "ellipsis").font(.headline).foregroundStyle(Color.ink).frame(width: 32, height: 44).contentShape(.rect)
                     }
                     .menuIndicator(.hidden).buttonStyle(.plain).accessibilityLabel("More for \(player.name)")
                 }

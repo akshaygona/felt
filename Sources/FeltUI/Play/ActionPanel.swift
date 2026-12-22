@@ -35,7 +35,7 @@ struct ActionPanel: View {
                             GridRow {
                                 ForEach(cells[row..<min(row + 3, cells.count)], id: \.self) { size in
                                     if let size { key(size) } else {
-                                        Button(action: other) { Text("Other amount").frame(maxHeight: .infinity) }.buttonStyle(BigButton())
+                                        Button(action: other) { Text("Other amount").frame(maxHeight: 84) }.buttonStyle(BigButton())
                                     }
                                 }
                             }
@@ -46,12 +46,11 @@ struct ActionPanel: View {
             if let tip {
                 Button(action: closeTip) {
                     HStack(spacing: 8) {
-                        Image(systemName: "hand.tap.fill").foregroundStyle(Color.brass)
                         Text(tip).multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
-                        Image(systemName: "xmark").foregroundStyle(Color.dim)
+                        Image(systemName: "xmark")
                     }
-                    .font(.footnote).contentShape(.rect)
+                    .font(.footnote).foregroundStyle(Color.dim).padding(.vertical, 6).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Hides this tip")
@@ -61,7 +60,7 @@ struct ActionPanel: View {
 
     private func key(_ move: Move, color: Color) -> some View {
         Button { play(move) } label: {
-            Text(state.describe(move)).font(.system(.title2, design: .rounded, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6).frame(maxHeight: .infinity)
+            Text(state.describe(move)).font(.system(.title2, design: .rounded, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6).frame(maxHeight: 96)
         }
         .buttonStyle(BigButton(color: color))
     }
@@ -72,7 +71,7 @@ struct ActionPanel: View {
                 Text(size.total.money).figure(.title3).lineLimit(1).minimumScaleFactor(0.6)
                 Text(size.label).font(.footnote.weight(.medium)).foregroundStyle(Color.dim).lineLimit(1).minimumScaleFactor(0.6)
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxHeight: 84)
         }
         .buttonStyle(BigButton())
         .accessibilityLabel("\(state.describe(.raise(to: size.total))), \(size.label)")
@@ -82,7 +81,8 @@ struct ActionPanel: View {
 /// Any amount: tap chips to add them up, or type it.
 struct ChipTray: View {
     let state: HandState
-    let name: String
+    /// Nil when it is my turn.
+    let name: String?
     let chips: [Chip]
     let play: (Move) -> Void
     let close: () -> Void
@@ -93,7 +93,7 @@ struct ChipTray: View {
         let range = state.raiseRange(seat) ?? 0...0
         VStack(spacing: 14) {
             HStack {
-                Text("\(name) \(state.toMatch == 0 ? "bets" : "raises to")").font(.system(.title2, design: .rounded, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6)
+                Text(name.map { $0 + (state.toMatch == 0 ? " bets" : " raises to") } ?? (state.toMatch == 0 ? "You bet" : "You raise to")).font(.system(.title2, design: .rounded, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6)
                 Spacer()
                 Button(action: close) { Image(systemName: "xmark").font(.headline).frame(width: 44, height: 44).contentShape(.rect) }
                     .buttonStyle(.plain).foregroundStyle(Color.dim).accessibilityLabel("Close")
@@ -121,7 +121,7 @@ struct ChipTray: View {
     }
 
     private func note(_ range: ClosedRange<Int>) -> String {
-        if amount > range.upperBound { return "\(name) can go up to \(range.upperBound.money)." }
+        if amount > range.upperBound { return "\(name ?? "You") can go up to \(range.upperBound.money)." }
         if amount > state.toMatch, amount < range.lowerBound { return "The smallest legal amount is \(range.lowerBound.money). You can still record this." }
         return "Tap chips to add them up, or type the amount."
     }
@@ -139,6 +139,7 @@ struct ShowdownPanel: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Who won?").font(.system(.largeTitle, design: .rounded, weight: .bold))
                 Text("\(pot.name ?? "Pot") \(pot.amount.money)").figure(.title3, weight: .semibold).foregroundStyle(Color.brass)
+                if !game.isSkipping { Text("Tap the winner, or the empty cards to enter what was shown.").font(.footnote).foregroundStyle(Color.dim).padding(.top, 2) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             ScrollView {

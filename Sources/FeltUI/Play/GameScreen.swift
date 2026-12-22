@@ -32,10 +32,12 @@ struct GameScreen: View {
             VStack(spacing: 0) {
                 bar.frame(height: 44)
                 if proxy.size.height - panelHeight > 200 {
+                    // The hands, the bets and the light on whoever acts all fade to their new state.
                     TableView(state: game.state, names: game.hand.seats.map(\.name), hero: game.hand.hero, cards: game.hand.cards,
                               net: game.step == .over ? game.hand.net : nil) { seat in
                         if game.tap(seat) { knowsSkip = true }
                     }
+                    .animation(.easeOut(duration: 0.2), value: game.taps)
                 } else {
                     Spacer(minLength: 0)
                 }
@@ -89,8 +91,11 @@ struct GameScreen: View {
 
     private var panel: some View {
         VStack(spacing: 10) {
-            ZStack(alignment: .top) { content }.frame(maxHeight: .infinity, alignment: .top)
-            if game.hasFolded, !game.isSkipping, [.cards, .act(game.state.actor ?? 0)].contains(game.step) {
+            // A new panel fades in and takes taps at once. The old one is gone immediately, so it cannot catch any.
+            ZStack(alignment: .top) { content.id(kind).transition(.asymmetric(insertion: .opacity, removal: .identity)) }
+                .animation(.easeOut(duration: 0.15), value: kind)
+                .frame(maxHeight: .infinity, alignment: .top)
+            if game.hasFolded, !game.isSkipping, !isTrayOpen, [.cards, .act(game.state.actor ?? 0)].contains(game.step) {
                 Button("Skip to the winner") { game.skipToWinner() }.buttonStyle(BigButton(ink: .brass))
             }
         }
@@ -98,6 +103,19 @@ struct GameScreen: View {
         .padding(.top, 16)
         .padding(.bottom, 8)
         .background { UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28).fill(Color.panel).ignoresSafeArea(edges: .bottom) }
+    }
+
+    private var isAdvising: Bool { game.step == .act(game.hand.hero) && game.timing == .atOnce }
+
+    /// Changes with the kind of panel, not with every player.
+    private var kind: Int {
+        switch game.step {
+        case .cards: 0
+        case .act: isTrayOpen ? 1 : isAdvising ? 2 : 3
+        case .answer: 4
+        case .showdown: 5
+        case .over: 6
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -109,11 +127,11 @@ struct GameScreen: View {
             let isMine = seat == hand.hero
             let name = isMine ? "Your turn" : hand.seats[seat].name
             if isTrayOpen {
-                ChipTray(state: game.state, name: isMine ? "You" : name, chips: game.setup.chips, play: game.play) { isTrayOpen = false }
-            } else if isMine, game.timing == .atOnce {
+                ChipTray(state: game.state, name: isMine ? nil : name, chips: game.setup.chips, play: game.play) { isTrayOpen = false }
+            } else if isAdvising {
                 AdvicePanel(state: game.state, advice: game.advice, chips: game.setup.chips, play: game.play, other: { isTrayOpen = true }, showRanges: showRanges)
             } else {
-                ActionPanel(state: game.state, name: name, tip: knowsSkip || isMine ? nil : "Tap a seat to skip to it. Everyone before it folds or checks.",
+                ActionPanel(state: game.state, name: name, tip: knowsSkip || isMine || game.hasFolded ? nil : "Tap a seat to skip to it. Everyone before it folds or checks.",
                             closeTip: { knowsSkip = true }, play: game.play) { isTrayOpen = true }
             }
         case .answer:

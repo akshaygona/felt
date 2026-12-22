@@ -152,18 +152,38 @@ struct Verdicted: View {
     var body: some View {
         let verdict = advice.verdict(move)
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(verdict.name).font(.system(.title2, design: .rounded, weight: .bold)).foregroundStyle(verdict.color)
-                    Spacer()
-                    if let given = advice.loss(move).given { Text("Gives up \(given)").figure(.callout, weight: .semibold).foregroundStyle(Color.dim) }
+            HStack(alignment: .firstTextBaseline) {
+                if advice.options.contains(where: { $0.move == move }) {
+                    Text(verdict.name).font(.system(.largeTitle, design: .rounded, weight: .heavy)).foregroundStyle(verdict.color)
+                } else {
+                    Text("Checking your size").font(.system(.largeTitle, design: .rounded, weight: .heavy)).foregroundStyle(Color.dim)
                 }
-                Text(state.describe(advice.best.move)).font(.system(.largeTitle, design: .rounded, weight: .heavy)).lineLimit(1).minimumScaleFactor(0.5)
-                    .foregroundStyle(advice.color(of: advice.best.move))
+                Spacer()
+                if let given = advice.loss(move).given { Text("Gives up \(given)").figure(.callout, weight: .semibold).foregroundStyle(Color.dim) }
+            }
+            .lineLimit(1).minimumScaleFactor(0.6)
+            HStack(spacing: 8) {
+                tile(verdict == .best ? "You chose, and it is best" : "You chose", move)
+                if verdict != .best { tile("Best", advice.best.move) }
             }
             MoveBars(node: advice.node, combo: combo, state: state, picked: move)
             Why(advice: advice, showRanges: showRanges)
         }
+    }
+}
+
+extension Verdicted {
+    private func tile(_ label: String, _ move: Move) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.footnote.weight(.semibold)).opacity(0.85)
+            Text(state.describe(move)).font(.system(.title2, design: .rounded, weight: .heavy))
+        }
+        .lineLimit(1).minimumScaleFactor(0.5)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(advice.color(of: move), in: .rect(cornerRadius: 16))
+        .accessibilityElement(children: .combine)
     }
 }
 

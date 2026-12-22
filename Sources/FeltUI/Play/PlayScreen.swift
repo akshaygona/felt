@@ -115,11 +115,11 @@ extension Game {
 extension Snapshots {
     private static func store() -> Store { Store(folder: .temporaryDirectory.appending(path: UUID().uuidString)) }
 
-    private static func table(_ count: Int = 6, stacks: [Int] = [], button: Int = 3) -> TableSetup {
+    private static func table(_ count: Int = 6, stacks: [Int] = []) -> TableSetup {
         let names = ["You", "Sam", "Mia", "Leo", "Ana", "Raj", "Zoe", "Ben", "Kim", "Max"]
         let players = (0..<count).map { Player(name: names[$0], stack: $0 < stacks.count ? stacks[$0] : 100_00) }
         var setup = TableSetup(name: "Friday night", chips: TableSetup.standard().chips, smallBlind: 50, bigBlind: 1_00, players: players, hero: players[0].id)
-        setup.button = players[button].id
+        setup.button = players[1].id
         return setup
     }
 
@@ -136,7 +136,10 @@ extension Snapshots {
         }
     }
 
+    // I am in the cutoff: Ana and Raj act before me, then Sam on the button, Mia and Leo in the blinds.
     private static let flop = "As Ks,f,f,r300,f,c,c"
+    private static let headsUp = "Ad Kd,f,f,r300,f,f,c,Kh 7d 2s,r450"
+    private static let showdown = flop + ",Ah 7c 2s,k,k,r600,c,f,9d,k,r1400,c,9s,k,k"
 
     static var play: [Shot] {
         [
@@ -144,19 +147,19 @@ extension Snapshots {
             shot("home") {
                 let store = store()
                 store.save(table())
-                store.save(table(9))
+                var big = table(9)
+                (big.name, big.smallBlind, big.bigBlind) = ("Club night", 1_00, 2_00)
+                store.save(big)
                 let game = Game(start: table(), store: store, timing: .off)!
                 for _ in 0..<3 { game.run("As Kd,f,f,f,f,f"); game.next() }
                 return PlayScreen().environment(store)
             },
             shot("home-again") {
                 let store = store()
-                let game = Game(start: table(), store: store, timing: .off)!
-                game.end(title: "Friday night", notes: "", moneyIn: 100_00, moneyOut: 134_50)
-                store.save(table(9))
+                Game(start: table(), store: store, timing: .off)!.end(title: "Friday night", notes: "", moneyIn: 100_00, moneyOut: 134_50)
                 return PlayScreen().environment(store)
             },
-            shot("setup") { SetupScreen(setup: table()) { _ in } },
+            Shot("play-setup", size: CGSize(width: 393, height: 1180)) { SetupScreen(setup: table()) { _ in }.environment(store()) },
             shot("setup-problem", small: true) {
                 var setup = table(3)
                 (setup.smallBlind, setup.chips[4].value) = (25, 0)
@@ -165,30 +168,32 @@ extension Snapshots {
             shot("cards-suit") { GameScreen(game: game("")) },
             shot("cards-rank") { let game = game("As"); game.pick(.diamonds); return GameScreen(game: game) },
             shot("cards-flop") { let game = game(flop + ",Ah 7c"); game.pick(.hearts); return GameScreen(game: game) },
-            shot("other-preflop") { GameScreen(game: game("As Ks,f")) },
-            shot("other-postflop") { GameScreen(game: game(flop + ",Ah 7c 2s,k,k,r900")) },
-            shot("other-folded") { GameScreen(game: game("7s 2d,f,r300,f,f,f")) },
-            shot("tray") { GameScreen(game: game("As Ks,f"), isTrayOpen: true) },
-            shot("mine-thinking", wait: 0) { GameScreen(game: game("As Ks,f,r300,f,f")) },
-            shot("mine-preflop", wait: 3) { GameScreen(game: game("As Ks,f,r300,f,f")) },
-            shot("mine-flop", wait: 3) { GameScreen(game: game("Ad Kd,r300,f,f,f,f,c,Kh 7d 2s,r450")) },
-            shot("mine-estimate", wait: 3) { GameScreen(game: game(flop + ",Ah 7c 2s,k,k")) },
-            shot("mine-record-only") { GameScreen(game: game("As Ks,f,r300,f,f", timing: .off)) },
-            shot("answer", wait: 3) { GameScreen(game: game("As Ks,f,r300,f,f,c", timing: .afterChoice)) },
-            shot("ranges", wait: 3) { RangesShot(game: game("Ad Kd,r300,f,f,f,f,c,Kh 7d 2s,r450")) },
-            shot("ranges-opponent", wait: 3) { RangesShot(game: game("Ad Kd,r300,f,f,f,f,c,Kh 7d 2s,r450"), isOpponent: true) },
-            shot("showdown") { GameScreen(game: game(flop + ",Ah 7c 2s,k,k,k,9d,k,k,r900,f,c,9s,k,k")) },
-            shot("showdown-side") { GameScreen(game: game("As Ks,r10000,f,f,c,f,c,2c 7d 9h,Jc,3s", table(stacks: [100_00, 100_00, 40_00, 100_00, 100_00, 80_00]))) },
-            shot("over", wait: 3) { let game = game(flop + ",Ah 7c 2s,k,k,r500,c,f,9d,k,r1200,c,9s,k,k"); game.award([0]); return GameScreen(game: game) },
-            shot("over-busted", wait: 2) { let game = game("As Ks,r10000,f,f,c,f,f,2c 7d 9h,Jc,3s", table(button: 1)); game.award([0]); return GameScreen(game: game) },
-            shot("grade", wait: 3) { GradeShot(game: { let game = game("As Ks,f,r300,f,f,c,f,Kh 7d 2s,r450,f"); return game }()) },
+            shot("other-preflop") { GameScreen(game: game("As Ks,r300")) },
+            shot("other-postflop") { GameScreen(game: game(flop + ",Ah 7c 2s")) },
+            shot("other-folded") { GameScreen(game: game("7s 2d,f,r300,f,f")) },
+            shot("tray") { GameScreen(game: game("As Ks,r300"), isTrayOpen: true) },
+            shot("mine-thinking", wait: 0) { GameScreen(game: game("As Ks,f,r300")) },
+            shot("mine-preflop", wait: 3) { GameScreen(game: game("As Ks,f,r300")) },
+            shot("mine-flop", wait: 3) { GameScreen(game: game(headsUp)) },
+            shot("mine-estimate", wait: 3) { GameScreen(game: game(flop + ",Ah 7c 2s,k,r600")) },
+            shot("mine-record-only") { GameScreen(game: game("As Ks,f,r300", timing: .off)) },
+            shot("answer", wait: 3) { GameScreen(game: game("As Ks,f,r300,c", timing: .afterChoice)) },
+            shot("ranges", wait: 3) { RangesShot(game: game(headsUp)) },
+            shot("ranges-opponent", wait: 3) { RangesShot(game: game(headsUp), isOpponent: true) },
+            shot("showdown") { GameScreen(game: game(showdown)) },
+            shot("showdown-side") {
+                GameScreen(game: game("As Ks,f,r8000,c,f,c,f,2c 7d 9h,Jc,3s", table(stacks: [100_00, 100_00, 40_00, 100_00, 100_00, 80_00])))
+            },
+            shot("over", wait: 3) { let game = game(showdown); game.award([0]); return GameScreen(game: game) },
+            shot("over-busted", wait: 2) { let game = game("As Ks,f,f,r10000,f,c,c,2c 7d 9h,Jc,3s"); game.award([0]); return GameScreen(game: game) },
+            shot("grade", wait: 3) { GradeShot(game: game("As Ks,f,r300,c,f,f,f,Kh 7d 2s,r450,f")) },
             shot("players") { PlayersSheet(game: game("As Ks,f")) },
-            shot("end") { EndSheet(game: game("As Ks,f,f,f,f,f")) },
+            shot("end") { let game = game(showdown); game.award([0]); return EndSheet(game: game) },
             shot("ten", wait: 3) { GameScreen(game: game("As Ks,f,r300,c,f,c,f", table(10))) },
             shot("small-ten", small: true) { GameScreen(game: game("As Ks,f,r300,c,f,c", table(10))) },
-            shot("small-mine", wait: 3, small: true) { GameScreen(game: game("Ad Kd,r300,f,f,f,f,c,Kh 7d 2s,r450")) },
+            shot("small-mine", wait: 3, small: true) { GameScreen(game: game(headsUp)) },
             shot("small-rank", small: true) { let game = game("As"); game.pick(.spades); return GameScreen(game: game) },
-            shot("small-over", wait: 3, small: true) { let game = game(flop + ",Ah 7c 2s,k,k,r500,c,f,9d,k,r1200,c,9s,k,k"); game.award([0]); return GameScreen(game: game) },
+            shot("small-over", wait: 3, small: true) { let game = game(showdown); game.award([0]); return GameScreen(game: game) },
         ]
     }
 }
