@@ -111,6 +111,8 @@ public actor Advisor {
         var ranges = [HandRange](repeating: .full, count: hand.seats.count)
         var event = 0
         for round in Self.rounds(of: hand) {
+            // Nothing is left to grade once the hero has folded or nobody can bet.
+            guard !round.start.folded[hand.hero], round.start.stacks[hand.hero] > 0, round.start.actor != nil else { return graded }
             let spot = Spot(start: round.start, ranges: ranges, path: round.path)
             guard let solution = solve(spot) else { return graded }
             var state = round.start
