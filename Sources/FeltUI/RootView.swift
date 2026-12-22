@@ -15,7 +15,14 @@ public struct RootView: View {
         .environment(store)
         .tint(.brass)
         .preferredColorScheme(.dark)
-        .alert("Saving problem", isPresented: Binding(get: { store.problem != nil }, set: { if !$0 { store.problem = nil } })) {
+        .reportsProblems(of: store)
+    }
+}
+
+extension View {
+    /// Says so when something could not be saved or read. A screen that covers the tabs needs its own.
+    func reportsProblems(of store: Store) -> some View {
+        alert("Saving problem", isPresented: Binding(get: { store.problem != nil }, set: { if !$0 { store.problem = nil } })) {
             Button("OK") {}
         } message: {
             Text(store.problem ?? "")

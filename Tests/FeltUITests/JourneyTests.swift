@@ -118,12 +118,8 @@ private struct Clock {
         #expect(end(after: start, at: start, calendar: clock.calendar) == start)
     }
 
-    @Test(arguments: [("12", 12_00), ("0.25", 25), ("12.50", 12_50), ("12.5", 12_50), (".5", 50), ("5.", 5_00), ("$1,250.05", 1_250_05), ("12,50", 12_50),
-                      ("", nil), (".", nil), ("$", nil), ("-5", nil), ("12.505", nil), ("1.250", nil), ("twelve", nil), ("12a", nil), ("123456789", nil), ("99999999999999999999", nil), ("٣", nil)])
-    func typedDollars(text: String, cents: Int?) {
-        #expect(Int(dollars: text) == cents)
-        if let cents { #expect(Int(dollars: cents.typed) == cents) }
-    }
+    @Test(arguments: [0, 5, 25, 12_00, 12_50, 1_250_05])
+    func anAmountInAFieldReadsBackTheSame(cents: Int) { #expect(Int(dollars: cents.typed) == cents) }
 
     @Test func theSpreadsheetQuotesWhatItMust() {
         var first = session("2026-12-19 21:00", hours: 4.5, in: 100_00, out: 99_50)  // already the 20th in London

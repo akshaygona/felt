@@ -22,8 +22,6 @@ extension Session {
         guard let seconds = end?.timeIntervalSince(start), (60...86_400).contains(seconds) else { return nil }
         return seconds
     }
-
-    var stakes: String { "\(smallBlind.money)/\(bigBlind.money)" }
 }
 
 /// Money over many sessions. A session without a result does not count.
