@@ -140,3 +140,30 @@ func printCharts(seats: Int, stack: Int) {
         grid("\(start.position(open.seat)) against the BB 3-bet", reply, open.node.frequency[open.move])
     }
 }
+
+/// Times preflop answers the way the app asks for them, and how fast a cancelled one stops. Best and middle of nine runs.
+func measurePreflopSpeed() async {
+    let clock = ContinuousClock()
+    func milliseconds(_ time: Duration) -> Int { Int((time / .milliseconds(1)).rounded()) }
+    print("milliseconds, best / middle    full                    quick")
+    for seats in [2, 6, 9, 10] {
+        let start = HandState(stacks: [Int](repeating: 100_00, count: seats), button: 0, smallBlind: 50, bigBlind: 100, chip: 50)
+        for (name, path) in [("first to act", []), ("raise and call", [Move.raise(to: 250), .call])] where path.count < seats {
+            let spot = Spot(start: start, ranges: [HandRange](repeating: .full, count: seats), path: path)
+            let times = [Effort.full, .quick].map { effort in
+                let runs = (0..<9).map { _ in clock.measure { _ = Solver.solve(spot, effort: effort) } }.sorted()
+                return "\(milliseconds(runs[0])) / \(milliseconds(runs[4]))".padding(toLength: 24, withPad: " ", startingAt: 0)
+            }
+            print("\(seats) seats, \(name)".padding(toLength: 31, withPad: " ", startingAt: 0) + times.joined())
+        }
+        var stops: [Duration] = []
+        for wait in [5, 20, 50, 100, 150] {
+            let spot = Spot(start: start, ranges: [HandRange](repeating: .full, count: seats))
+            let task = Task.detached { _ = Solver.solve(spot) }
+            try? await Task.sleep(for: .milliseconds(wait))
+            task.cancel()
+            stops.append(await clock.measure { await task.value })
+        }
+        print("  slowest stop after cancelling: \(milliseconds(stops.max()!)) ms")
+    }
+}

@@ -19,6 +19,8 @@ struct PreflopTree {
         var child: Int32 = 0
         /// Some flop or showdown is reached with the range this move leaves.
         var isShown = false
+        /// The move that was really made here.
+        var isPlanned = false
     }
 
     /// The end of the betting. Money is split over the pots, and each pot over the seats that can win it.
@@ -32,15 +34,18 @@ struct PreflopTree {
     struct Pot {
         let amount: Float
         let seats: UInt16
-        /// All its seats still have money behind, so there is play after the flop.
-        let isLive: Bool
+        /// `FlopValue.weight`, or 0 when one of its seats is all-in and only equity counts.
+        let play: Float
+        /// `FlopValue.power`
+        let power: Float
+        let isReraised: Bool
     }
 
     struct Stake {
         let seat: Int32
         let paid: Float
-        /// Index in `extras` of what this seat wins on top of raw equity in a live pot.
-        let extra: Int32
+        /// -1 acts first after the flop, 1 last.
+        let place: Float
     }
 
     private(set) var nodes: [Node] = []
@@ -48,10 +53,7 @@ struct PreflopTree {
     private(set) var leaves: [Leaf] = []
     private(set) var pots: [Pot] = []
     private(set) var stakes: [Stake] = []
-    /// `FlopValue` for each kind of flop in the tree, 169 numbers each.
-    private(set) var extras: [[Float]] = []
     private(set) var depth = 0
-    private var extraIndex: [FlopValue.Kind: Int32] = [:]
     private let path: [Move]
     private let seatCount: Int
 
@@ -88,7 +90,8 @@ struct PreflopTree {
         let alive = state.alive.reduce(UInt16(0)) { $0 | 1 << $1 }
         nodes.append(Node(seat: Int32(seat), firstEdge: Int32(first), edgeCount: Int32(moves.count),
                           paid: Float(state.paid[seat]), waiting: line.acted & alive))
-        edges += moves.map { Edge(move: $0) }
+        let planned = line.step.flatMap { $0 < path.count ? path[$0] : nil }
+        edges += moves.map { Edge(move: $0, isPlanned: $0 == planned) }
         for (k, move) in moves.enumerated() {
             var next = state, after = line
             guard (try? next.play(move)) != nil else { preconditionFailure("illegal preflop move") }
@@ -131,7 +134,10 @@ struct PreflopTree {
         } else {
             moves.append(.fold)
             let isCold = line.inside & 1 << seat == 0
-            let room = line.raises > 2 ? 0 : line.raises == 2 || seatCount > 7 ? 1 : 2
+            // Few hands gain by cold calling, and every seat that may do it multiplies the tree. So only the cutoff, the
+            // button and the small blind can, one of them at a time, and the big blind whenever it ends the betting.
+            let isLate = (seat - state.button + 1 + seatCount) % seatCount < 3
+            let room = line.raises == 0 || (line.raises == 1 && isLate) ? 1 : 0
             if planned == .call || (isFirstIn ? isSmallBlind && deep > 15 * bb : !isCold || line.joined < room || endsBetting(state)) {
                 moves.append(.call)
             }
@@ -174,7 +180,7 @@ struct PreflopTree {
             size = max(size, bb + 0.4 * Double(state.pot + state.toCall(seat)))  // big antes need big opens
         } else {
             let isLast = order(line.raiser, state) < order(seat, state)
-            size = Double(state.toMatch) * ((line.raises == 1 ? (isLast ? 3 : 4) : (isLast ? 2.2 : 2.5)) + callers)
+            size = Double(state.toMatch) * ((line.raises == 1 ? (isLast ? 3 : 4.6) : (isLast ? 2.2 : 2.5)) + callers)
         }
         let least = state.raiseRange(seat)?.lowerBound ?? 0, chip = state.chip
         return max(Int((size / Double(chip)).rounded()) * chip, (least + chip - 1) / chip * chip)
@@ -188,21 +194,16 @@ struct PreflopTree {
         if alive.count > 1 { for seat in alive where line.last[seat] >= 0 { edges[Int(line.last[seat])].isShown = true } }
         // Seats that can still bet, first to act first.
         let live = alive.filter { state.stacks[$0] > 0 }.sorted { order($0, state) < order($1, state) }
-        let isLive = live.count > 1
         let behind = live.map { state.stacks[$0] }.sorted().dropLast().last ?? 0
+        let play = FlopValue.weight(stackToPot: Float(behind) / Float(state.pot))
         let result = Leaf(firstPot: Int32(pots.count), potCount: Int32(state.pots.count), firstStake: Int32(stakes.count), stakeCount: Int32(alive.count))
         for pot in state.pots {
             pots.append(Pot(amount: Float(pot.amount), seats: pot.seats.reduce(0) { $0 | 1 << $1 },
-                            isLive: isLive && pot.seats.count > 1 && pot.seats.allSatisfy(live.contains)))
+                            play: pot.seats.count > 1 && pot.seats.allSatisfy(live.contains) ? play : 0, power: FlopValue.power(raises: line.raises), isReraised: line.raises > 1))
         }
         for seat in alive {
-            var extra: Int32 = -1
-            if isLive, let place = live.firstIndex(of: seat) {
-                let kind = FlopValue.Kind(place: place, players: live.count, stackToPot: Float(behind) / Float(state.pot))
-                extra = extraIndex[kind] ?? Int32(extras.count)
-                if extraIndex[kind] == nil { extraIndex[kind] = extra; extras.append(FlopValue.extra(kind)) }
-            }
-            stakes.append(Stake(seat: Int32(seat), paid: Float(state.paid[seat]), extra: extra))
+            let place = live.firstIndex(of: seat).map { live.count > 1 ? 2 * Float($0) / Float(live.count - 1) - 1 : 0 }
+            stakes.append(Stake(seat: Int32(seat), paid: Float(state.paid[seat]), place: place ?? 0))
         }
         leaves.append(result)
         return Int32(leaves.count - 1)

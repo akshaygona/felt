@@ -4,37 +4,38 @@ enum PreflopSolver {
     /// Discounted counterfactual regret minimisation over the 169 starting hands, for all seats at once.
     /// The same spot always gives the same answer.
     static func solve(_ spot: Spot, effort: Effort) -> RoundSolution {
-        let tree = PreflopTree(spot)
-        let training = Training(tree, spot)
-        if getenv("TREE") != nil { print("nodes \(tree.nodes.count) edges \(tree.edges.count) leaves \(tree.leaves.count) kinds \(tree.extras.count) depth \(tree.depth) shown \(tree.edges.count { $0.isShown })") }
+        let training = Training(PreflopTree(spot), spot)
         for round in 1...(effort == .quick ? 120 : 240) where !Task.isCancelled { training.improve(round) }
-        let answer = training.answer()
-        return RoundSolution(isEstimate: spot.start.alive.count > 2) { answer.node($0) }
+        training.finish()
+        return RoundSolution(isEstimate: spot.start.alive.count > 2) { training.node($0) }
     }
 }
 
-/// The finished strategy.
-private struct Solved {
-    let tree: PreflopTree
-    /// 169 numbers for every edge.
-    let frequency: [Float]
-    let ev: [Float]
-
-    func node(_ path: [Move]) -> NodeStrategy? {
+extension Training {
+    /// The strategy after these moves, for all 1,326 combos.
+    fileprivate func node(_ path: [Move]) -> NodeStrategy? {
         var index: Int32 = 0
         for move in path {
-            guard index >= 0, let edge = edges(index).first(where: { tree.edges[$0].move == move }) else { return nil }
+            guard index >= 0, let edge = edgeRange(index).first(where: { tree.edges[$0].move == move }) else { return nil }
             index = tree.edges[edge].child
         }
-        guard index >= 0 else { return nil }
-        func spread(_ values: [Float]) -> [[Float]] {
-            edges(index).map { edge in Combo.all.indices.map { values[edge * 169 + Self.square[$0]] } }
+        guard index >= 0, index < tree.nodes.count else { return nil }
+        let edges = edgeRange(index)
+        let worth = edges.map { edge in (0..<169).map { ev(edge, $0) } }
+        var often = edges.map { edge in (0..<169).map { frequency(edge, $0) } }
+        // Somebody really made this move, but nobody should. Then the hands that lose least by it are the likely ones.
+        if let odd = edges.firstIndex(where: { tree.edges[$0].isPlanned }).map({ $0 - edges.lowerBound }), often[odd].reduce(0, +) < 2 {
+            for i in 0..<169 {
+                let loss = 1 + 2 * (worth.map { $0[i] }.max()! - worth[odd][i]) / bigBlind, slip = 0.08 / (loss * loss * loss * loss)
+                for k in often.indices { often[k][i] = often[k][i] * (1 - slip) + (k == odd ? slip : 0) }
+            }
         }
-        return NodeStrategy(seat: Int(tree.nodes[Int(index)].seat), moves: edges(index).map { tree.edges[$0].move },
-                            frequency: spread(frequency), ev: spread(ev))
+        func combos(_ values: [Float]) -> [Float] { Self.square.map { values[$0] } }
+        return NodeStrategy(seat: Int(tree.nodes[Int(index)].seat), moves: edges.map { tree.edges[$0].move },
+                            frequency: often.map(combos), ev: worth.map(combos))
     }
 
-    private func edges(_ node: Int32) -> Range<Int> {
+    private func edgeRange(_ node: Int32) -> Range<Int> {
         let node = tree.nodes[Int(node)]
         return Int(node.firstEdge)..<Int(node.firstEdge + node.edgeCount)
     }
@@ -45,20 +46,22 @@ private struct Solved {
 private typealias Wide = SIMD16<Float>
 /// This many `Wide`s hold one number for each of the 169 starting hands. The last seven lanes are padding.
 private let wides = 11
-private let tiny = Wide(repeating: 1e-30)
 private typealias Hands = UnsafeMutablePointer<Wide>
 
-/// What the table knows about one seat on the current line, by the hand of whoever is asking.
-private struct SeatRange {
-    /// How often this seat plays its way here with each hand of its own.
+/// What the table knows about one seat on the current line.
+private struct Standing {
+    /// How often it plays its way here with each hand of its own, slips included.
     var reach: UnsafePointer<Wide>
-    /// How likely that is when you hold each hand, because your cards are not in its range.
+    /// The same without the hands that are too rare to matter to the others.
+    var range: UnsafePointer<Wide>
+    /// How likely `range` is when you hold each hand, because your cards are not in it.
     var chance: UnsafePointer<Wide>
-    /// The same, counting only the part of the range you beat all-in.
+    /// How likely it is, counting only the part of `range` you beat all-in.
     var win: UnsafePointer<Wide>
 }
 
-private struct Arena {
+/// Scratch memory that is handed out and given back in order.
+private struct Shelf {
     let base: Hands
     var used = 0
     mutating func take(_ count: Int = 1) -> Hands {
@@ -68,25 +71,21 @@ private struct Arena {
 }
 
 private final class Training: @unchecked Sendable {
-    /// Everyone slips this often, mostly towards moves that lose little. It never changes a chart by itself, but it
-    /// means every line is reached by a sensible range, so the replies to a limp or a wild raise are trained too.
-    private static let slip: Float = 0.01
-
-    private let tree: PreflopTree
+    let tree: PreflopTree
     private let seats: Int
+    fileprivate let bigBlind: Float
     private let regret: Hands
     private let total: Hands
-    private let extras: Hands
     private let start: [Hands]
-    private let bigBlind: Float
-    private let arenaSize: Int
-    private var arenas: [Hands] = []
+    private let nodes: UnsafeMutablePointer<PreflopTree.Node>
+    private let edges: UnsafeMutablePointer<PreflopTree.Edge>
+    private let leaves: UnsafeMutablePointer<PreflopTree.Leaf>
+    private let pots: UnsafeMutablePointer<PreflopTree.Pot>
+    private let stakes: UnsafeMutablePointer<PreflopTree.Stake>
+    private let shelfSize: Int
+    private var shelves: [Hands] = []
+    private var rounds: Float = 1
     private let lock = NSLock()
-
-    // Set for each pass.
-    private var gainKept: Float = 0
-    private var totalKept: Float = 0
-    private var isFinal = false
 
     init(_ tree: PreflopTree, _ spot: Spot) {
         self.tree = tree
@@ -94,20 +93,27 @@ private final class Training: @unchecked Sendable {
         bigBlind = Float(spot.start.bigBlind)
         regret = Self.hands(tree.edges.count)
         total = Self.hands(tree.edges.count)
-        extras = Self.hands(tree.extras.count)
-        for (i, extra) in tree.extras.enumerated() { Self.store(extra, in: extras + i * wides) }
-        arenaSize = (tree.depth + 2) * (8 + 5 * (2 + spot.start.seatCount))
+        func copy<T>(_ array: [T]) -> UnsafeMutablePointer<T> {
+            let memory = UnsafeMutablePointer<T>.allocate(capacity: max(array.count, 1))
+            memory.initialize(from: array, count: array.count)
+            return memory
+        }
+        nodes = copy(tree.nodes); edges = copy(tree.edges); leaves = copy(tree.leaves); pots = copy(tree.pots); stakes = copy(tree.stakes)
+        shelfSize = (tree.depth + 2) * (12 + spot.start.seatCount + 5 * (2 + spot.start.seatCount))
         start = spot.ranges.map { range in
             let place = Self.hands(3)
-            let weights = range.combos > 0 ? range.grid : [Float](repeating: 1, count: 169)
-            Self.store(weights, in: place)
+            store(range.combos > 0 ? range.grid : [Float](repeating: 1, count: 169), in: place)
             spread(place, into: place + wides)
             multiply(place, into: place + 2 * wides)
             return place
         }
     }
 
-    deinit { for memory in [regret, total, extras] + start + arenas { memory.deallocate() } }
+    deinit {
+        for memory in [regret, total] + start + shelves { memory.deallocate() }
+        edges.deinitialize(count: tree.edges.count)
+        nodes.deallocate(); edges.deallocate(); leaves.deallocate(); pots.deallocate(); stakes.deallocate()
+    }
 
     private static func hands(_ count: Int) -> Hands {
         let memory = Hands.allocate(capacity: max(count, 1) * wides)
@@ -115,231 +121,272 @@ private final class Training: @unchecked Sendable {
         return memory
     }
 
-    private static func store(_ values: [Float], in place: Hands) {
-        for (i, value) in values.enumerated() { place[i >> 4][i & 15] = value }
-    }
+    func frequency(_ edge: Int, _ square: Int) -> Float { total[edge * wides + square >> 4][square & 15] }
+    func ev(_ edge: Int, _ square: Int) -> Float { regret[edge * wides + square >> 4][square & 15] }
 
-    // MARK: Passes over the tree
-
+    /// Regrets and strategies of early rounds fade, because they were answers to bad opponents.
     func improve(_ round: Int) {
-        let t = Float(round - 1)
-        gainKept = pow(t, 1.5) / (pow(t, 1.5) + 1)
-        totalKept = pow(t / (t + 1), 2)
-        pass()
+        let kept = Float(round - 1) / Float(round)
+        run(Pass(self, gainKept: kept, totalKept: kept * kept, round: Float(round)))
+        rounds = Float(round)
     }
 
     /// Averages the strategy over all rounds, drops noise, and works out what every move is worth against it.
-    func answer() -> Solved {
+    func finish() {
         for node in tree.nodes {
             let edges = Int(node.firstEdge)..<Int(node.firstEdge + node.edgeCount)
-            for i in 0..<169 {
-                func value(_ edge: Int) -> Float { total[edge * wides + i >> 4][i & 15] }
-                let sum = edges.reduce(Float(0)) { $0 + value($1) }
-                var kept = edges.map { sum > 0 ? value($0) / sum : $0 == edges.lowerBound ? 1 : 0 }
-                kept = kept.map { $0 < 0.03 ? 0 : $0 }
-                let rest = kept.reduce(0, +)
-                for (k, edge) in edges.enumerated() { total[edge * wides + i >> 4][i & 15] = kept[k] / rest }
+            for i in 0..<wides {
+                // The tiny part makes hands that never get here fold.
+                var sum = Wide(repeating: 1e-30), rest = Wide.zero
+                total[edges.lowerBound * wides + i] += 1e-30
+                for edge in edges { sum += total[edge * wides + i] }
+                for edge in edges {
+                    let share = total[edge * wides + i] / sum
+                    total[edge * wides + i] = share.replacing(with: 0, where: share .< 0.03)
+                    rest += total[edge * wides + i]
+                }
+                for edge in edges { total[edge * wides + i] /= rest }
             }
         }
-        isFinal = true
-        pass()
-        func flat(_ values: Hands) -> [Float] {
-            (0..<tree.edges.count).flatMap { edge in (0..<169).map { values[edge * wides + $0 >> 4][$0 & 15] } }
-        }
-        return Solved(tree: tree, frequency: flat(total), ev: flat(regret))
+        run(Pass(self, gainKept: 0, totalKept: 0, round: rounds, isFinal: true))
+        for shelf in shelves { shelf.deallocate() }
+        shelves = []
     }
 
-    private func pass() {
+    private func run(_ pass: Pass) {
         guard !tree.nodes.isEmpty else { return }
-        var arena = borrow()
-        let table = arena.take(4)
-        let ranges = UnsafeMutableRawPointer(table).bindMemory(to: SeatRange.self, capacity: seats)
-        let all = arena.take(), out = arena.take(seats)
+        var shelf = borrow()
+        let table = shelf.seats(seats), all = shelf.take(), out = shelf.take(seats)
         for i in 0..<wides { all[i] = Wide(repeating: 1) }
         for seat in 0..<seats {
             let place = start[seat]
-            ranges[seat] = SeatRange(reach: place, chance: place + wides, win: place + 2 * wides)
+            table[seat] = Standing(reach: place, range: place, chance: place + wides, win: place + 2 * wides)
             for i in 0..<wides { all[i] *= place[wides + i] }
         }
-        tree.nodes.withUnsafeBufferPointer { nodes in
-            tree.edges.withUnsafeBufferPointer { edges in
-                visit(nodes.baseAddress!, edges.baseAddress!, 0, ranges, all, out, &arena)
-            }
-        }
-        giveBack(arena)
+        pass.visit(0, table, all, out, &shelf)
+        giveBack(shelf)
     }
 
-    private func borrow() -> Arena {
-        lock.withLock { Arena(base: arenas.popLast() ?? Self.hands(arenaSize)) }
-    }
+    fileprivate func borrow() -> Shelf { lock.withLock { Shelf(base: shelves.popLast() ?? Self.hands(shelfSize)) } }
+    fileprivate func giveBack(_ shelf: Shelf) { lock.withLock { shelves.append(shelf.base) } }
 
-    private func giveBack(_ arena: Arena) { lock.withLock { arenas.append(arena.base) } }
+    /// One walk through the whole tree, for all hands of all seats at once.
+    private struct Pass: @unchecked Sendable {
+        /// Everyone slips this often, mostly towards moves that lose little. It never changes a chart by itself, but it
+        /// means every line is reached by a sensible range, so the replies to a limp or a wild raise are trained too.
+        private static let slip: Float = 0.01
 
-    /// Plays one node for all hands at once. `all` is how likely this line is for each hand you may hold, counting every seat.
-    /// Writes what the hand is worth, times that likelihood, for every seat in `waiting`.
-    private func visit(_ nodes: UnsafePointer<PreflopTree.Node>, _ edges: UnsafePointer<PreflopTree.Edge>, _ index: Int,
-                       _ ranges: UnsafeMutablePointer<SeatRange>, _ all: UnsafePointer<Wide>, _ out: Hands, _ arena: inout Arena) {
-        let node = nodes[index], count = Int(node.edgeCount), first = Int(node.firstEdge), me = Int(node.seat)
-        let mark = arena.used
-        defer { arena.used = mark }
-        let others = arena.take(), play = arena.take(count), reach = arena.take(count), worth = arena.take(count * seats)
-        for i in 0..<wides { others[i] = all[i] / ranges[me].chance[i] }
-        choose(first, count, others, ranges[me].reach, play, reach)
+        private unowned(unsafe) let training: Training
+        private let count: Int
+        private let bigBlind: Float
+        private let regret: Hands, total: Hands
+        private let nodes: UnsafeMutablePointer<PreflopTree.Node>
+        private let edges: UnsafeMutablePointer<PreflopTree.Edge>
+        private let leaves: UnsafeMutablePointer<PreflopTree.Leaf>
+        private let pots: UnsafeMutablePointer<PreflopTree.Pot>
+        private let stakes: UnsafeMutablePointer<PreflopTree.Stake>
+        private let combos = tables.combos, extra = tables.extra, extraReraised = tables.extraReraised
+        private let gainKept: Float, totalKept: Float, round: Float, isFinal: Bool
 
-        if node.size > 600 {
-            nonisolated(unsafe) let nodes = nodes, edges = edges, ranges = ranges, others = others, reach = reach, worth = worth
-            DispatchQueue.concurrentPerform(iterations: count) { k in
-                var own = borrow()
-                follow(nodes, edges, node, k, ranges, others, reach, worth, &own)
-                giveBack(own)
-            }
-        } else {
-            for k in 0..<count { follow(nodes, edges, node, k, ranges, others, reach, worth, &arena) }
+        init(_ training: Training, gainKept: Float, totalKept: Float, round: Float, isFinal: Bool = false) {
+            self.training = training
+            (count, bigBlind, regret, total) = (training.seats, training.bigBlind, training.regret, training.total)
+            (nodes, edges, leaves, pots, stakes) = (training.nodes, training.edges, training.leaves, training.pots, training.stakes)
+            (self.gainKept, self.totalKept, self.round, self.isFinal) = (gainKept, totalKept, round, isFinal)
         }
 
-        let average = arena.take()
-        for i in 0..<wides { average[i] = .zero }
-        for k in 0..<count {
-            let mine = worth + (k * seats + me) * wides, play = play + k * wides
-            if edges[first + k].move == .fold { for i in 0..<wides { mine[i] = others[i] * -node.paid } }
-            for i in 0..<wides { average[i].addProduct(play[i], mine[i]) }
-        }
-        for k in 0..<count {
-            let mine = worth + (k * seats + me) * wides, play = play + k * wides
-            let regret = regret + (first + k) * wides, total = total + (first + k) * wides, own = ranges[me].reach
-            if isFinal {
-                for i in 0..<wides { regret[i] = mine[i] / others[i] + node.paid }
+        /// `all` is how likely this line is for each hand you may hold, counting every seat. Writes what the hand is worth,
+        /// times that likelihood, for every seat in `waiting`.
+        func visit(_ index: Int, _ table: UnsafeMutablePointer<Standing>, _ all: UnsafePointer<Wide>, _ out: Hands, _ shelf: inout Shelf) {
+            let node = nodes[index], moves = Int(node.edgeCount), first = Int(node.firstEdge), me = Int(node.seat)
+            let mark = shelf.used
+            defer { shelf.used = mark }
+            let others = shelf.take(), play = shelf.take(moves), reach = shelf.take(moves), worth = shelf.take(moves * count)
+            for i in 0..<wides { others[i] = all[i] / table[me].chance[i] }
+            choose(node, others, table[me].reach, play, reach)
+
+            if node.size > 100 {
+                nonisolated(unsafe) let table = table, others = others, reach = reach, worth = worth
+                DispatchQueue.concurrentPerform(iterations: moves) { k in
+                    var own = training.borrow()
+                    follow(node, k, table, others, reach, worth, &own)
+                    training.giveBack(own)
+                }
             } else {
-                for i in 0..<wides {
-                    let old = regret[i]
-                    let kept = old.replacing(with: old * gainKept, where: old .> 0).replacing(with: old * 0.5, where: old .<= 0)
-                    regret[i] = kept + (mine[i] - average[i])
-                    total[i] = (total[i] * totalKept).addingProduct(own[i], play[i])
-                }
+                for k in 0..<moves { follow(node, k, table, others, reach, worth, &shelf) }
             }
-        }
-        var waiting = node.waiting
-        while waiting != 0 {
-            let seat = waiting.trailingZeroBitCount
-            waiting &= waiting - 1
-            let result = out + seat * wides
-            if seat == me { for i in 0..<wides { result[i] = average[i] }; continue }
-            for i in 0..<wides { result[i] = worth[seat * wides + i] }
-            for k in 1..<max(count, 1) { for i in 0..<wides { result[i] += worth[(k * seats + seat) * wides + i] } }
-        }
-    }
 
-    /// Goes on along edge `k` of `node`.
-    private func follow(_ nodes: UnsafePointer<PreflopTree.Node>, _ edges: UnsafePointer<PreflopTree.Edge>, _ node: PreflopTree.Node,
-                        _ k: Int, _ ranges: UnsafeMutablePointer<SeatRange>, _ others: Hands, _ reach: Hands, _ worth: Hands, _ arena: inout Arena) {
-        let mark = arena.used
-        defer { arena.used = mark }
-        let edge = edges[Int(node.firstEdge) + k], me = Int(node.seat)
-        let next = UnsafeMutableRawPointer(arena.take(4)).bindMemory(to: SeatRange.self, capacity: seats)
-        next.update(from: ranges, count: seats)
-        let chance = arena.take(), win = arena.take(), all = arena.take(), out = worth + k * seats * wides
-        spread(reach + k * wides, into: chance)
-        // The floor only matters many slips deep, where the product would vanish.
-        for i in 0..<wides { all[i] = pointwiseMax(others[i] * chance[i], tiny) }
-        next[me] = SeatRange(reach: reach + k * wides, chance: chance, win: win)
-        if edge.isShown { multiply(reach + k * wides, into: win) }
-        if edge.child >= 0 {
-            visit(nodes, edges, Int(edge.child), next, all, out, &arena)
-        } else {
-            settle(tree.leaves[Int(~edge.child)], next, all, wanted: node.waiting | 1 << node.seat, out, &arena)
-        }
-    }
-
-    /// Regret matching. `play` is the strategy, `reach` how often each hand gets past this node with each move, slips included.
-    private func choose(_ first: Int, _ count: Int, _ others: Hands, _ own: UnsafePointer<Wide>, _ play: Hands, _ reach: Hands) {
-        let regret = regret + first * wides, total = total + first * wides
-        for i in 0..<wides {
-            var sum = Wide.zero, slips = Wide.zero
-            // Losing half a big blind makes a slip sixteen times rarer, and losing two or more 625 times.
-            let scale = 1 / (others[i] * bigBlind)
-            for k in 0..<count {
-                let old = regret[k * wides + i]
-                let value = isFinal ? total[k * wides + i] : pointwiseMax(old, .zero) + 1e-30
-                play[k * wides + i] = value
-                sum += value
-                let loss = 1 + pointwiseMin(pointwiseMax(old * -scale, .zero), Wide(repeating: 4)), square = loss * loss
-                let slip = Self.slip / (square * square)
-                reach[k * wides + i] = slip
-                slips += slip
+            let average = shelf.take()
+            for i in 0..<wides { average[i] = .zero }
+            for k in 0..<moves {
+                let mine = worth + (k * count + me) * wides, play = play + k * wides
+                if edges[first + k].move == .fold { for i in 0..<wides { mine[i] = others[i] * -node.paid } }
+                for i in 0..<wides { average[i].addProduct(play[i], mine[i]) }
             }
-            let each = 1 / sum, rest = own[i] / (1 + slips)
-            for k in 0..<count {
-                play[k * wides + i] *= each
-                reach[k * wides + i] = (play[k * wides + i] + reach[k * wides + i]) * rest
-            }
-        }
-    }
-
-    /// Splits the money when the betting is over.
-    private func settle(_ leaf: PreflopTree.Leaf, _ ranges: UnsafeMutablePointer<SeatRange>, _ all: Hands, wanted: UInt16, _ out: Hands, _ arena: inout Arena) {
-        let mark = arena.used
-        defer { arena.used = mark }
-        let stakes = Int(leaf.firstStake)..<Int(leaf.firstStake + leaf.stakeCount)
-        let share = arena.take()
-        for s in stakes where wanted >> tree.stakes[s].seat & 1 == 1 {
-            let result = out + Int(tree.stakes[s].seat) * wides
-            for i in 0..<wides { result[i] = Wide(repeating: -tree.stakes[s].paid) }
-        }
-        for p in Int(leaf.firstPot)..<Int(leaf.firstPot + leaf.potCount) {
-            let pot = tree.pots[p], players = pot.seats.nonzeroBitCount
-            // Extra shares are measured against the average extra of the others, and multiway equities are scaled to one pot.
-            var extraSum: Float = 0, scale: Float = 1
-            func extra(_ stake: PreflopTree.Stake) -> Float {
-                pot.isLive ? mean(extras + Int(stake.extra) * wides, ranges[Int(stake.seat)].reach) : 0
-            }
-            if players > 1 { for s in stakes where pot.seats >> tree.stakes[s].seat & 1 == 1 { extraSum += extra(tree.stakes[s]) } }
-            if players > 2 {
-                var sum: Float = 0
-                for s in stakes where pot.seats >> tree.stakes[s].seat & 1 == 1 {
-                    equity(Int(tree.stakes[s].seat), pot.seats, ranges, into: share)
-                    sum += mean(share, ranges[Int(tree.stakes[s].seat)].reach)
-                }
-                scale = 1 / sum
-            }
-            for s in stakes where (pot.seats & wanted) >> tree.stakes[s].seat & 1 == 1 {
-                let stake = tree.stakes[s], result = out + Int(stake.seat) * wides
-                if players == 1 { for i in 0..<wides { result[i] += pot.amount }; continue }
-                equity(Int(stake.seat), pot.seats, ranges, into: share)
-                if pot.isLive {
-                    let shift = (extraSum - extra(stake)) / Float(players - 1), extras = extras + Int(stake.extra) * wides
-                    for i in 0..<wides { result[i] += pointwiseMax(share[i] * scale + extras[i] - shift, .zero) * pot.amount }
+            for k in 0..<moves {
+                let mine = worth + (k * count + me) * wides, play = play + k * wides, own = table[me].reach
+                let regret = regret + (first + k) * wides, total = total + (first + k) * wides
+                if isFinal {
+                    for i in 0..<wides { regret[i] = mine[i] / others[i] + node.paid }
                 } else {
-                    for i in 0..<wides { result[i] += share[i] * (scale * pot.amount) }
+                    for i in 0..<wides {
+                        let old = regret[i]
+                        let kept = pointwiseMax(old, .zero) * gainKept + pointwiseMin(old, .zero)
+                        regret[i] = kept + (mine[i] - average[i])
+                        total[i] = (total[i] * totalKept).addingProduct(own[i], play[i])
+                    }
+                }
+            }
+            var waiting = node.waiting
+            while waiting != 0 {
+                let seat = waiting.trailingZeroBitCount
+                waiting &= waiting - 1
+                let result = out + seat * wides
+                if seat == me { for i in 0..<wides { result[i] = average[i] }; continue }
+                for i in 0..<wides { result[i] = worth[seat * wides + i] }
+                for k in 1..<max(moves, 1) { for i in 0..<wides { result[i] += worth[(k * count + seat) * wides + i] } }
+            }
+        }
+
+        /// Goes on along move `k` of `node`.
+        private func follow(_ node: PreflopTree.Node, _ k: Int, _ table: UnsafeMutablePointer<Standing>, _ others: Hands,
+                            _ reach: Hands, _ worth: Hands, _ shelf: inout Shelf) {
+            let mark = shelf.used
+            defer { shelf.used = mark }
+            let edge = edges[Int(node.firstEdge) + k], reach = reach + k * wides, out = worth + k * count * wides
+            let next = shelf.seats(count), range = shelf.take(), chance = shelf.take(), win = shelf.take(), all = shelf.take()
+            next.update(from: table, count: count)
+            var size = Wide.zero
+            for i in 0..<wides { size.addProduct(reach[i], combos[i]) }
+            // A combo that makes up less than a hundred-thousandth of the range is left out.
+            let least = add(size) * 1e-5
+            for i in 0..<wides { range[i] = pointwiseMax(reach[i] - least, .zero) }
+            spread(range, into: chance)
+            // The last term only matters many slips deep, where the product would vanish.
+            for i in 0..<wides { all[i] = others[i] * chance[i] + 1e-30 }
+            next[Int(node.seat)] = Standing(reach: reach, range: range, chance: chance, win: win)
+            if edge.isShown { multiply(range, into: win) }
+            if edge.child >= 0 {
+                visit(Int(edge.child), next, all, out, &shelf)
+            } else {
+                settle(leaves[Int(~edge.child)], next, all, wanted: node.waiting | 1 << node.seat, out, &shelf)
+            }
+        }
+
+        /// Regret matching. `play` is the strategy, `reach` how often each hand gets past this node with each move, slips included.
+        private func choose(_ node: PreflopTree.Node, _ others: Hands, _ own: UnsafePointer<Wide>, _ play: Hands, _ reach: Hands) {
+            let moves = Int(node.edgeCount), regret = regret + Int(node.firstEdge) * wides, total = total + Int(node.firstEdge) * wides
+            for i in 0..<wides {
+                var sum = Wide.zero, slips = Wide.zero
+                // Losing half a big blind makes a slip sixteen times rarer, and losing two or more 625 times.
+                let scale = 2 / (others[i] * bigBlind * round)
+                for k in 0..<moves {
+                    let old = regret[k * wides + i]
+                    let value = (isFinal ? total[k * wides + i] : pointwiseMax(old, .zero)) + 1e-30
+                    play[k * wides + i] = value
+                    sum += value
+                    let loss = 1 + pointwiseMin(pointwiseMax(old * -scale, .zero), Wide(repeating: 4)), square = loss * loss
+                    let slip = Self.slip / (square * square)
+                    reach[k * wides + i] = slip
+                    slips += slip
+                }
+                let each = 1 / sum, rest = own[i] / (1 + slips)
+                for k in 0..<moves {
+                    play[k * wides + i] *= each
+                    reach[k * wides + i] = (play[k * wides + i] + reach[k * wides + i]) * rest
                 }
             }
         }
-        for s in stakes where wanted >> tree.stakes[s].seat & 1 == 1 {
-            let seat = Int(tree.stakes[s].seat), result = out + seat * wides, chance = ranges[seat].chance
-            for i in 0..<wides { result[i] *= all[i] / chance[i] }
+
+        /// Splits the money when the betting is over.
+        private func settle(_ leaf: PreflopTree.Leaf, _ table: UnsafeMutablePointer<Standing>, _ all: Hands, wanted: UInt16, _ out: Hands, _ shelf: inout Shelf) {
+            let stakes = stakes + Int(leaf.firstStake), players = Int(leaf.stakeCount)
+            for s in 0..<players where wanted >> stakes[s].seat & 1 == 1 {
+                let result = out + Int(stakes[s].seat) * wides
+                for i in 0..<wides { result[i] = Wide(repeating: -stakes[s].paid) }
+            }
+            let shares = shelf.take(players)
+            for p in Int(leaf.firstPot)..<Int(leaf.firstPot + leaf.potCount) {
+                let pot = pots[p], rivals = pot.seats.nonzeroBitCount
+                var scale: Float = 1
+                if rivals > 2 {  // the multiway estimate has to add up to one pot
+                    var sum: Float = 0
+                    for s in 0..<players where pot.seats >> stakes[s].seat & 1 == 1 {
+                        equity(Int(stakes[s].seat), pot.seats, table, into: shares + s * wides)
+                        sum += mean(shares + s * wides, table[Int(stakes[s].seat)].range)
+                    }
+                    scale = 1 / sum
+                }
+                for s in 0..<players where (pot.seats & wanted) >> stakes[s].seat & 1 == 1 {
+                    let seat = Int(stakes[s].seat), result = out + seat * wides, share = shares + s * wides
+                    if rivals == 1 { for i in 0..<wides { result[i] += pot.amount }; continue }
+                    if rivals == 2 { equity(seat, pot.seats, table, into: share) }
+                    if pot.play == 0 { for i in 0..<wides { result[i] += share[i] * (scale * pot.amount) }; continue }
+
+                    // See `FlopValue`.
+                    let extra = pot.isReraised ? extraReraised : extra
+                    let range = table[seat].range, average = mean(share, range) * scale
+                    var sum = Wide.zero, weight = Wide.zero
+                    for i in 0..<wides {
+                        let d: Wide = share[i] * scale - average
+                        let hand: Wide = ((pointwiseMax(d, .zero) * FlopValue.top + FlopValue.curve) * d + FlopValue.slope) * d + extra[i]
+                        let w = range[i] * combos[i]
+                        sum.addProduct(w, hand); weight += w
+                    }
+                    let spread = 2 / Float(rivals)
+                    let shift = pot.power * (average - 1 / Float(rivals)) + FlopValue.position * stakes[s].place - add(sum) / add(weight) * spread
+                    for i in 0..<wides {
+                        let equity: Wide = share[i] * scale, d: Wide = equity - average
+                        let hand: Wide = ((pointwiseMax(d, .zero) * FlopValue.top + FlopValue.curve) * d + FlopValue.slope) * d + extra[i]
+                        let won: Wide = equity + (hand * spread + shift) * pot.play
+                        result[i] += pointwiseMax(won, .zero) * pot.amount
+                    }
+                }
+            }
+            for s in 0..<players where wanted >> stakes[s].seat & 1 == 1 {
+                let seat = Int(stakes[s].seat), result = out + seat * wides, chance = table[seat].chance
+                for i in 0..<wides { result[i] *= all[i] / chance[i] }
+            }
+        }
+
+        /// All-in equity of each hand of `seat` against the ranges of the other `seats`. Against one it is exact. Against
+        /// several, each opponent is as strong as the odds of beating it alone, and the chance to win is one strength out of the sum.
+        private func equity(_ seat: Int, _ seats: UInt16, _ table: UnsafeMutablePointer<Standing>, into share: Hands) {
+            var rest = seats & ~(1 << seat)
+            if rest.nonzeroBitCount == 1 {
+                let other = table[rest.trailingZeroBitCount]
+                for i in 0..<wides { share[i] = other.win[i] / other.chance[i] }
+                return
+            }
+            for i in 0..<wides { share[i] = Wide(repeating: 1) }
+            while rest != 0 {
+                let other = table[rest.trailingZeroBitCount]
+                rest &= rest - 1
+                for i in 0..<wides { share[i] += (other.chance[i] - other.win[i]) / (other.win[i] + 1e-30) }
+            }
+            for i in 0..<wides { share[i] = 1 / share[i] }
         }
     }
+}
 
-    /// All-in equity of each hand of `seat` against the ranges of the other `seats`. Against one it is exact. Against
-    /// several, each opponent is as strong as the odds of beating it alone, and the chance to win is one strength out of the sum.
-    private func equity(_ seat: Int, _ seats: UInt16, _ ranges: UnsafeMutablePointer<SeatRange>, into share: Hands) {
-        for i in 0..<wides { share[i] = Wide(repeating: 1) }
-        var rest = seats & ~(1 << seat)
-        while rest != 0 {
-            let other = ranges[rest.trailingZeroBitCount]
-            rest &= rest - 1
-            for i in 0..<wides { share[i] += (other.chance[i] - other.win[i]) / (other.win[i] + 1e-30) }
-        }
-        for i in 0..<wides { share[i] = 1 / share[i] }
+extension Shelf {
+    fileprivate mutating func seats(_ count: Int) -> UnsafeMutablePointer<Standing> {
+        UnsafeMutableRawPointer(take()).bindMemory(to: Standing.self, capacity: count)
     }
 }
 
 // MARK: Sums over all 169 hands
 
+private func store(_ values: [Float], in place: Hands) {
+    for (i, value) in values.enumerated() { place[i >> 4][i & 15] = value }
+}
+
 /// The average of `values` over a range.
-private func mean(_ values: UnsafePointer<Wide>, _ reach: UnsafePointer<Wide>) -> Float {
+private func mean(_ values: UnsafePointer<Wide>, _ range: UnsafePointer<Wide>) -> Float {
+    let combos = tables.combos
     var sum = Wide.zero, weight = Wide.zero
     for i in 0..<wides {
-        let w = reach[i] * tables.combos[i]
+        let w = range[i] * combos[i]
         sum.addProduct(w, values[i])
         weight += w
     }
@@ -351,13 +398,13 @@ private func add(_ x: Wide) -> Float {
     return two[0] + two[1]
 }
 
-/// How likely a range is next to each hand. The cards of a hand take 51 combos each out of the deck, so this only needs
-/// the weight of each rank, not a 169 by 169 table.
-private func spread(_ reach: UnsafePointer<Wide>, into chance: Hands) {
-    let from = UnsafeRawPointer(reach), to = UnsafeMutableRawPointer(chance)
+/// How likely a range is next to each hand. Two hands clash only when they share a card, so this needs the weight of
+/// each rank, not a 169 by 169 table.
+private func spread(_ range: UnsafePointer<Wide>, into chance: Hands) {
+    let from = UnsafeRawPointer(range), to = UnsafeMutableRawPointer(chance), perCard = tables.perCard
     var ranks = Wide.zero
     for row in 0..<13 {
-        let x = from.loadUnaligned(fromByteOffset: row * 52, as: Wide.self) * tables.perCard[row]
+        let x = from.loadUnaligned(fromByteOffset: row * 52, as: Wide.self) * perCard[row]
         ranks += x
         ranks[row] += add(x)
     }
@@ -372,19 +419,19 @@ private func spread(_ reach: UnsafePointer<Wide>, into chance: Hands) {
 }
 
 /// How much of a range each hand beats all-in.
-private func multiply(_ reach: UnsafePointer<Wide>, into win: Hands) {
+private func multiply(_ range: UnsafePointer<Wide>, into win: Hands) {
+    let numbers = UnsafeRawPointer(range).assumingMemoryBound(to: Float.self), beaten = tables.beaten
     // In two parts, so that the running totals stay in registers.
-    let numbers = UnsafeRawPointer(reach).assumingMemoryBound(to: Float.self)
     var (a, b, c, d, e, f) = (Wide.zero, Wide.zero, Wide.zero, Wide.zero, Wide.zero, Wide.zero)
-    for hand in 0..<169 {
-        let x = numbers[hand], beaten = tables.beaten + hand * wides
+    for hand in 0..<169 where numbers[hand] > 0 {
+        let x = numbers[hand], beaten = beaten + hand * wides
         a.addProduct(beaten[0], x); b.addProduct(beaten[1], x); c.addProduct(beaten[2], x)
         d.addProduct(beaten[3], x); e.addProduct(beaten[4], x); f.addProduct(beaten[5], x)
     }
     (win[0], win[1], win[2], win[3], win[4], win[5]) = (a, b, c, d, e, f)
     (a, b, c, d, e) = (Wide.zero, Wide.zero, Wide.zero, Wide.zero, Wide.zero)
-    for hand in 0..<169 {
-        let x = numbers[hand], beaten = tables.beaten + hand * wides
+    for hand in 0..<169 where numbers[hand] > 0 {
+        let x = numbers[hand], beaten = beaten + hand * wides
         a.addProduct(beaten[6], x); b.addProduct(beaten[7], x); c.addProduct(beaten[8], x)
         d.addProduct(beaten[9], x); e.addProduct(beaten[10], x)
     }
@@ -397,24 +444,25 @@ private struct Tables: @unchecked Sendable {
     /// `beaten[b][a]`: how likely an opponent holds `b` when you hold `a`, times your equity against it.
     let beaten: Hands
     /// Combos of each square that contain one given card, by row. Pairs count half because they sit in their row and their column.
-    let perCard: [Wide]
+    let perCard: Hands
+    let extra: Hands
+    let extraReraised: Hands
 }
 
 /// Made once and kept.
 private let tables: Tables = {
-    let combos = Hands.allocate(capacity: wides), beaten = Hands.allocate(capacity: 169 * wides)
-    combos.initialize(repeating: .zero, count: wides)
-    beaten.initialize(repeating: .zero, count: 169 * wides)
-    for hand in HandClass.all {
-        combos[hand.index >> 4][hand.index & 15] = Float(hand.combos.count)
-        for mine in 0..<169 {
-            beaten[hand.index * wides + mine >> 4][mine & 15] = ClassEquity.chance[mine * 169 + hand.index] * ClassEquity.share[mine * 169 + hand.index]
-        }
+    func make(_ count: Int) -> Hands {
+        let memory = Hands.allocate(capacity: count)
+        memory.initialize(repeating: .zero, count: count)
+        return memory
     }
-    let perCard = (0..<13).map { row in
-        var result = Wide.zero
-        for column in 0..<13 { result[column] = row == column ? 1.5 : row < column ? 1 : 3 }
-        return result
+    let result = Tables(combos: make(wides), beaten: make(169 * wides), perCard: make(13), extra: make(wides), extraReraised: make(wides))
+    store(HandClass.all.map { Float($0.combos.count) }, in: result.combos)
+    store(FlopValue.extra(isReraised: false), in: result.extra)
+    store(FlopValue.extra(isReraised: true), in: result.extraReraised)
+    for b in 0..<169 {
+        store((0..<169).map { ClassEquity.chance[$0 * 169 + b] * ClassEquity.share[$0 * 169 + b] }, in: result.beaten + b * wides)
     }
-    return Tables(combos: combos, beaten: beaten, perCard: perCard)
+    for row in 0..<13 { for column in 0..<13 { result.perCard[row][column] = row == column ? 1.5 : row < column ? 1 : 3 } }
+    return result
 }()
