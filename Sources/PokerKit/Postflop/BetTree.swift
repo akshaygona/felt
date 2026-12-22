@@ -6,25 +6,30 @@ package struct BetMenu: Sendable {
     package var allIn: Double
     /// Bets and raises allowed in the round, together.
     package var limit: Int
+    /// Once this many have called a bet, the others fold. Keeps trees with a crowd in them small.
+    package var crowd: Int
     /// Two sizes closer than this share of the larger one count as the same size.
     package var merge: Double
 
-    package init(bets: [Double], raises: [Double] = [], allIn: Double = 0, limit: Int = .max, merge: Double = 0.15) {
+    package init(bets: [Double], raises: [Double] = [], allIn: Double = 0, limit: Int = .max, crowd: Int = .max, merge: Double = 0.15) {
         self.bets = bets
         self.raises = raises
         self.allIn = allIn
         self.limit = limit
+        self.crowd = crowd
         self.merge = merge
     }
 
     /// Nobody bets: the hand is checked down.
     package static let none = BetMenu(bets: [])
 
-    /// Fold first, then check or call, then raises from small to large. `played` is always among them.
-    func moves(_ state: HandState, raised: Int, played: Move?) -> [Move] {
-        let seat = state.actor!
+    /// Fold first, then check or call, then raises from small to large. `path` holds the moves really made from here on, or nil
+    /// when the real hand went another way: the move played next is always offered, and so is a raise where the path ends.
+    func moves(_ state: HandState, raised: Int, path: ArraySlice<Move>?) -> [Move] {
+        let seat = state.actor!, played = path?.first
+        if path == nil, state.toMatch > 0, state.alive.count(where: { state.bets[$0] == state.toMatch }) > crowd { return [.fold] }
         var sizes: [Int] = []
-        if let range = state.raiseRange(seat), raised < limit {
+        if let range = state.raiseRange(seat), raised < limit || path?.isEmpty == true {
             let chip = state.chip
             func up(_ amount: Int) -> Int { (amount + chip - 1) / chip * chip }
             // Betting more than anyone else has changes nothing.
@@ -114,7 +119,7 @@ struct BetTree: Sendable {
             }
             switch state.phase {
             case .act(let seat):
-                let options = menu.moves(state, raised: raised, played: path?.first)
+                let options = menu.moves(state, raised: raised, path: path)
                 if depth == 0 { moves[n] = options }
                 let player = seats.firstIndex(of: seat)!
                 nodes[n] = Node(kind: .act, player: player, child: first + queue.count, count: options.count, alive: state.alive.map { seats.firstIndex(of: $0)! })
@@ -130,7 +135,8 @@ struct BetTree: Sendable {
                     nodes.append(Node())
                 }
             case .deal, .showdown, .over:
-                let isOpen = state.phase != .over && state.street < .river && state.alive.count { state.stacks[$0] > 0 } > 1
+                // shortcut: with three or more players the rest is checked down, until phones can afford to model it.
+                let isOpen = players == 2 && state.phase != .over && state.street < .river && state.alive.allSatisfy { state.stacks[$0] > 0 }
                     && menus[min(depth + 1, menus.count - 1)...].contains { !$0.bets.isEmpty }
                 nodes[n] = Node(kind: isOpen ? .deal : .end, alive: state.alive.map { seats.firstIndex(of: $0)! },
                                 pots: state.pots.map { pot in (Float(pot.amount), pot.seats.map { seats.firstIndex(of: $0)! }) },

@@ -1,12 +1,13 @@
-/// The smallest regret that counts. Hands with nothing above it play every move equally often.
-private let speck = Eight(repeating: 1e-12)
-
+/// Regrets above zero. Hands without any play every move equally often, thanks to the speck.
 @inline(__always)
-private func positive(_ x: Eight) -> Eight { x.replacing(with: speck, where: x .< speck) }
+private func positive(_ x: Eight) -> Eight {
+    let speck = Eight(repeating: 1e-12)
+    return x.replacing(with: speck, where: x .< speck)
+}
 
 /// One core's working space, and the loops that run on it.
 final class Walker {
-    private unowned let game: Equilibrium
+    private unowned(unsafe) let game: Equilibrium
     private let players: Int
     private var meter: Meter
     /// For the betting round after the next card.
@@ -22,6 +23,10 @@ final class Walker {
     private let waste: Row
     private let split, shown, met, shownSum, metSum: UnsafeMutablePointer<Four>
     private let mass: Row
+    /// Three or more players: what each hand meets, beats, and does not lose to, for every entry of `Layout.ranked`.
+    private let all, won, notLost: Row
+    /// Twelve rows of buckets.
+    private let lanes: Row
 
     /// Every current-round move is played at least this often, so that no line is ever judged against an empty range.
     private static let slip: Float = 0.002
@@ -45,27 +50,31 @@ final class Walker {
         met = arena.take(Four.self, buckets)
         shownSum = arena.take(Four.self, buckets)
         metSum = arena.take(Four.self, buckets)
-        mass = arena.take(Eight.self, buckets)
+        mass = arena.take(Eight.self, buckets / 8)
+        let ranked = isMany ? game.layouts[0].ranked.map(\.count).max()! : 0
+        all = arena.take(Eight.self, ranked * width)
+        won = arena.take(Eight.self, ranked * width)
+        notLost = arena.take(Eight.self, ranked * width)
+        lanes = arena.take(Eight.self, 12 * buckets / 8)
     }
 
     // MARK: A betting round
 
-    private func play(_ layout: Layout, _ deal: Deal, block: Int, _ pick: Equilibrium.Pick, _ pass: Equilibrium.Pass) {
-        down(layout, frame, deal, block: block, pass)
+    private func play(_ layout: Layout, _ deal: Deal, _ pick: Equilibrium.Pick, _ pass: Equilibrium.Pass) {
+        let open = layout.open[pass.player], mine = deal.hands[pass.player]
+        down(layout, frame, deal, block: pick.card, pass)
         ends(layout, frame, deal, pass)
-        let open = layout.open[pass.player]
         if !open.isEmpty, !deal.isFull {
-            let width = frame.width, vectors = deal.hands[pass.player].full
+            let width = frame.width, vectors = pass.learn ? mine.width : mine.full
             opened.update(repeating: .zero, count: open.count * width)
             self.open(layout, frame, pick, pass, into: opened)
             for (i, leaf) in open.enumerated() {
-                let scale = Float(game.unseen.count - 1) / (Float(pick.rivers.count) * Equilibrium.cards(dealt: 4, alive: leaf.alive))
+                let scale = Float(game.unseen.count - 1) / Float(pick.rivers.count * 44)
                 let row = frame.value + leaf.slot * width, from = opened + i * width
                 for v in 0..<vectors { row[v] = from[v] * scale }
-                times(row, leaf.folded, frame, vectors)
             }
         }
-        up(layout, frame, deal.hands[pass.player], block: block, pass)
+        up(layout, frame, mine, block: pick.card, pass)
     }
 
     /// Follows everyone but the learner through the round: what each of them still holds after every move.
@@ -81,39 +90,39 @@ final class Walker {
         }
     }
 
+    /// One player's move at a node: splits what it holds over the moves, in proportion to its table.
     @inline(__always)
     private func move(_ act: Layout.Act, _ table: Row, _ sums: Row?, _ frame: Frame, stride: Int, _ width: Int, weight: Float, _ slip: Float,
                       mass: (Int, Eight) -> Eight) {
-        let reach = frame.reach + act.source * frame.width, out = frame.reach + act.child * frame.width
-        switch act.count {
-        case 2: move(2, table, sums, stride, reach, out, frame.width, width, weight, slip, mass)
-        case 3: move(3, table, sums, stride, reach, out, frame.width, width, weight, slip, mass)
-        default: move(act.count, table, sums, stride, reach, out, frame.width, width, weight, slip, mass)
-        }
-    }
-
-    @inline(__always)
-    private func move(_ count: Int, _ table: Row, _ sums: Row?, _ stride: Int, _ reach: Row, _ out: Row, _ outStride: Int, _ width: Int,
-                      _ weight: Float, _ slip: Float, _ mass: (Int, Eight) -> Eight) {
+        let start = frame.reach + act.source * frame.width, out = frame.reach + act.child * frame.width, outStride = frame.width, count = act.count
         let keep = Eight(repeating: 1 - slip * Float(count)), slip = Eight(repeating: slip)
-        let weight = Eight(repeating: weight), trace = Eight(repeating: Self.trace)
-        if let sums {
-            for v in 0..<width {
-                var total = Eight.zero
-                for m in 0..<count { total += positive(table[m * stride + v]) }
-                let inverse = 1 / total, reach = reach[v], due = (mass(v, reach) + trace) * weight
-                for m in 0..<count {
-                    let share = positive(table[m * stride + v]) * inverse
-                    sums[m * stride + v] += share * due
-                    out[m * outStride + v] = reach * (share * keep + slip)
-                }
+        let weight = Eight(repeating: weight), trace = Eight(repeating: Self.trace), one = Eight(repeating: 1)
+        for v in 0..<width {
+            var total = Eight.zero
+            var from = table + v, to = out + v
+            for _ in 0..<count {
+                total += positive(from.pointee)
+                from += stride
             }
-        } else {
-            for v in 0..<width {
-                var total = Eight.zero
-                for m in 0..<count { total += positive(table[m * stride + v]) }
-                let inverse = 1 / total, reach = reach[v]
-                for m in 0..<count { out[m * outStride + v] = reach * (positive(table[m * stride + v]) * inverse * keep + slip) }
+            let inverse = one / total, reach = start[v]
+            from = table + v
+            if let sums {
+                var sum = sums + v
+                let due = (mass(v, reach) + trace) * weight
+                for _ in 0..<count {
+                    let share = positive(from.pointee) * inverse
+                    sum.pointee += share * due
+                    to.pointee = reach * (share * keep + slip)
+                    from += stride
+                    sum += stride
+                    to += outStride
+                }
+            } else {
+                for _ in 0..<count {
+                    to.pointee = reach * (positive(from.pointee) * inverse * keep + slip)
+                    from += stride
+                    to += outStride
+                }
             }
         }
     }
@@ -129,21 +138,20 @@ final class Walker {
         for act in layout.acts.reversed() {
             let children = frame.value + act.child * width, out = frame.value + act.slot * width
             if act.player != pass.player {
-                let vectors = pass.learn ? inside : all
-                for v in 0..<vectors {
-                    var total = children[v]
-                    for m in 1..<act.count { total += children[m * width + v] }
+                for v in 0..<(pass.learn ? inside : all) {
+                    var child = children + v
+                    var total = child.pointee
+                    for _ in 1..<act.count {
+                        child += width
+                        total += child.pointee
+                    }
                     out[v] = total
                 }
                 continue
             }
             let table = table + act.table
             if pass.learn {
-                switch act.count {
-                case 2: learn(2, table, stride, children, width, out, inside, pass)
-                case 3: learn(3, table, stride, children, width, out, inside, pass)
-                default: learn(act.count, table, stride, children, width, out, inside, pass)
-                }
+                learn(act.count, table, stride, children, width, out, inside, pass)
                 continue
             }
             if !pass.best {
@@ -169,21 +177,27 @@ final class Walker {
         }
     }
 
-    @inline(__always)
     private func learn(_ count: Int, _ table: Row, _ stride: Int, _ children: Row, _ childStride: Int, _ out: Row, _ width: Int, _ pass: Equilibrium.Pass) {
-        let above = Eight(repeating: pass.above), below = Eight(repeating: pass.below)
+        let above = Eight(repeating: pass.above), below = Eight(repeating: pass.below), zero = Eight.zero
         for v in 0..<width {
-            var total = Eight.zero, sum = Eight.zero
-            for m in 0..<count {
-                let share = positive(table[m * stride + v])
+            var total = zero, sum = zero
+            var regrets = table + v, child = children + v
+            for _ in 0..<count {
+                let share = positive(regrets.pointee)
                 total += share
-                sum += share * children[m * childStride + v]
+                sum += share * child.pointee
+                regrets += stride
+                child += childStride
             }
             let value = sum / total
             out[v] = value
-            for m in 0..<count {
-                let regret = table[m * stride + v]
-                table[m * stride + v] = regret * below.replacing(with: above, where: regret .> 0) + children[m * childStride + v] - value
+            regrets = table + v
+            child = children + v
+            for _ in 0..<count {
+                let regret = regrets.pointee
+                regrets.pointee = regret * below.replacing(with: above, where: regret .> zero) + (child.pointee - value)
+                regrets += stride
+                child += childStride
             }
         }
     }
@@ -218,12 +232,9 @@ final class Walker {
             return
         }
 
-        for o in layout.players where o != p {
-            let rival = deal.rivals[p * players + o]
-            batches(layout.met[p][o]) { slots in
-                meter.load(deal.hands[o], rows(frame.reach, slots, width, blank), ranked: false)
-                meter.meetings(mine, rival, vectors: vectors, scale: Four(repeating: 1), into: rows(frame.met, slots, width, waste))
-            }
+        batches(layout.met[p]) { o, _, slots in
+            meter.load(deal.hands[o], rows(frame.reach, slots, width, blank), ranked: false)
+            meter.meetings(mine, deal.rivals[p * players + o], vectors: vectors, scale: Four(repeating: 1), into: rows(frame.met, slots, width, waste))
         }
         for close in layout.closes[p] {
             let out = frame.value + close.slot * width
@@ -235,11 +246,15 @@ final class Walker {
         }
     }
 
-    private func batches(_ slots: [Int], _ body: (ArraySlice<Int>) -> Void) {
-        for start in stride(from: 0, to: slots.count, by: 4) { body(slots[start..<min(start + 4, slots.count)]) }
+    /// Four rows at a time. Players share their lists of hands when there are three or more, so any four will do.
+    private func batches(_ list: [(player: Int, slot: Int)], _ body: (Int, ArraySlice<Int>, [Int]) -> Void) {
+        for start in stride(from: 0, to: list.count, by: 4) {
+            let range = start..<min(start + 4, list.count)
+            body(list[start].player, Array(list.indices)[range], list[range].map(\.slot))
+        }
     }
 
-    private func rows(_ base: Row, _ slots: ArraySlice<Int>, _ width: Int, _ empty: Row) -> SIMD4<Int> {
+    private func rows(_ base: Row, _ slots: some Collection<Int>, _ width: Int, _ empty: Row) -> SIMD4<Int> {
         var rows = SIMD4(repeating: address(empty))
         for (i, slot) in slots.enumerated() { rows[i] = address(base + slot * width) }
         return rows
@@ -270,22 +285,53 @@ final class Walker {
 
     /// Adds up what the open leaves of a round are worth after the cards in `pick`, one row per leaf.
     func open(_ layout: Layout, _ frame: Frame, _ pick: Equilibrium.Pick, _ pass: Equilibrium.Pass, into rows: Row) {
-        let p = pass.player, width = frame.width
-        for (i, leaf) in layout.open[p].enumerated() where leaf.round >= 0 {
-            let out = floats(rows + i * width)
-            if layout.depth == 0 {
-                let deal = game.next[pick.card]
-                for (o, slot) in leaf.rivals { gather(frame.reach + slot * width, deal.hands[o], into: self.frame.reach + o * width) }
-                play(game.layouts[leaf.round], deal, block: pick.card, pick, pass)
-                scatter(self.frame.value + players * width, deal.hands[p], pass, into: out)
-            } else if pass.best {
-                for deal in pick.rivers { perfectRiver(game.layouts[leaf.round], frame, leaf.rivals[0].slot, deal, block: pick.card, pass, into: out) }
-            } else {
-                for deal in pick.rivers { river(game.layouts[leaf.round], frame, leaf.rivals[0].slot, deal, block: pick.card, pass, into: out) }
+        let p = pass.player, width = frame.width, open = layout.open[p]
+        if layout.depth == 0 {
+            let deal = game.after(pick.card)
+            for (i, leaf) in open.enumerated() where leaf.round >= 0 {
+                enter(frame.reach + leaf.rival * width, deal, 1 - p, pick.card, into: self.frame.reach + (1 - p) * width)
+                play(game.layouts[leaf.round], deal, pick, pass)
+                leave(self.frame.value + players * width, deal, pick.card, pass, into: rows + i * width)
             }
         }
-        if layout.open[p].contains(where: { $0.round < 0 }) {
-            for deal in layout.depth == 0 ? pick.ends : pick.rivers { showdowns(layout, frame, deal, isSame: false, pass, into: rows) }
+        let hasEnds = open.contains { $0.round < 0 }
+        guard hasEnds || layout.depth == 1 else { return }
+        for j in 0..<max(1, pick.rivers.count) {
+            let deal = game.board(pick, j)
+            if layout.depth == 1 {
+                for (i, leaf) in open.enumerated() where leaf.round >= 0 {
+                    let out = floats(rows + i * width), next = game.layouts[leaf.round], slot = leaf.rival
+                    if pass.best {
+                        perfectRiver(next, frame, slot, deal, block: pick.card, pass, into: out)
+                    } else {
+                        river(next, frame, slot, deal, block: pick.card, pass, into: out)
+                    }
+                }
+            }
+            if hasEnds { showdowns(layout, frame, deal, isSame: false, pass, into: rows) }
+        }
+    }
+
+    /// Takes what a player holds past the next card. After a turn card everyone keeps the same list of hands.
+    private func enter(_ row: Row, _ deal: Deal, _ player: Int, _ card: Int, into out: Row) {
+        if deal.isFull { return gather(row, deal.hands[player], into: out) }
+        out.update(from: row, count: deal.hands[player].width)
+        clear(out, deal, player, card)
+    }
+
+    /// Takes the learner's values back to before the card.
+    private func leave(_ row: Row, _ deal: Deal, _ card: Int, _ pass: Equilibrium.Pass, into out: Row) {
+        if deal.isFull { return scatter(row, deal.hands[pass.player], pass, into: floats(out)) }
+        out.update(from: row, count: pass.learn ? deal.hands[pass.player].width : deal.hands[pass.player].full)
+        clear(out, deal, pass.player, card)
+    }
+
+    /// Empties the hands that hold the card.
+    private func clear(_ row: Row, _ deal: Deal, _ player: Int, _ card: Int) {
+        let row = floats(row), place = deal.places + player * Combo.count, card = game.unseen[card]
+        for other in 0..<52 where other != card {
+            let high = max(card, other), at = place[high * (high - 1) / 2 + min(card, other)]
+            if at != Deal.none { row[Int(at)] = 0 }
         }
     }
 
@@ -327,39 +373,43 @@ final class Walker {
             return
         }
 
-        for o in layout.players where o != p {
-            batches(layout.ranked[p][o]) { slots in
-                var source = rows(frame.reach, slots, width, blank)
-                if !isSame {
-                    for (i, slot) in slots.enumerated() {
-                        gather(frame.reach + slot * width, deal.hands[o], into: spare + i * width)
-                        source[i] = address(spare + i * width)
-                    }
+        batches(layout.ranked[p]) { o, places, slots in
+            var source = rows(frame.reach, slots, width, blank)
+            if !isSame {
+                for (i, slot) in slots.enumerated() {
+                    gather(frame.reach + slot * width, deal.hands[o], into: spare + i * width)
+                    source[i] = address(spare + i * width)
                 }
-                meter.load(deal.hands[o], source, ranked: true)
-                meter.ranks(mine, deal.rivals[p * players + o], vectors: vectors, all: rows(self.frame.all, slots, width, waste),
-                            won: rows(self.frame.won, slots, width, waste), notLost: rows(self.frame.notLost, slots, width, waste))
             }
+            meter.load(deal.hands[o], source, ranked: true)
+            meter.ranks(mine, deal.rivals[p * players + o], vectors: vectors, all: rows(all, places, width, waste),
+                        won: rows(won, places, width, waste), notLost: rows(notLost, places, width, waste))
         }
         for show in layout.shows[p] {
-            let row = isSame ? out + show.slot * width : spare
-            share(show, vectors, into: row)
-            if isSame { times(row, show.folded, frame, vectors) } else { scatter(row, mine, pass, into: floats(out + show.open * width)) }
+            let row = isSame ? out + show.slot * width : spare, weight = spare + width
+            share(show, width, vectors, into: row, weight)
+            if isSame {
+                times(row, show.folded, frame, vectors)
+            } else {
+                scatter(row, mine, pass, into: floats(out + show.open * width))
+                scatter(weight, mine, pass, into: floats(out + (layout.open[p].count + show.open) * width))
+            }
         }
     }
 
     /// Three or more players: every pot goes to the best hand among the players in it, and ties share it. Rivals' hands are taken to
     /// be independent of each other. A hand that ties with k rivals gets 1 / (k + 1), which is the average of x to the k for x from 0
     /// to 1, so the expected share is the average over x of the product of (chance to win + x * chance to tie) over the rivals.
-    private func share(_ show: Layout.Show, _ vectors: Int, into out: Row) {
+    /// `weight` gets the chance that the rivals held anything at all.
+    private func share(_ show: Layout.Show, _ width: Int, _ vectors: Int, into out: Row, _ weight: Row) {
         // Gauss-Legendre points: exact for up to three rivals, and for nine.
         let points: [(x: Float, weight: Float)] = show.rivals.count <= 3
             ? [(0.211324865, 0.5), (0.788675135, 0.5)]
             : [(0.046910077, 0.118463443), (0.230765345, 0.239314335), (0.5, 0.284444444), (0.769234655, 0.239314335), (0.953089923, 0.118463443)]
-        let width = frame.width
-        let rivals = show.rivals.map { (all: frame.all + $0 * width, won: frame.won + $0 * width, notLost: frame.notLost + $0 * width) }
-        out.update(repeating: Eight(repeating: -show.paid), count: vectors)
-        for rival in rivals { for v in 0..<vectors { out[v] *= rival.all[v] } }
+        let rivals = show.rivals.map { (all: all + $0 * width, won: won + $0 * width, notLost: notLost + $0 * width) }
+        weight.update(repeating: Eight(repeating: 1), count: vectors)
+        for rival in rivals { for v in 0..<vectors { weight[v] *= rival.all[v] } }
+        for v in 0..<vectors { out[v] = weight[v] * -show.paid }
         for pot in show.pots {
             for point in points {
                 for v in 0..<vectors {
@@ -374,26 +424,10 @@ final class Walker {
 
     // MARK: Shared river strategies
 
-    /// Sorts the hands on a full board into buckets by how much of the rival's starting range they beat.
-    func share(_ deal: Deal) {
-        for p in 0..<2 {
-            let o = 1 - p, theirs = deal.hands[o], row = floats(spare)
-            for k in 0..<theirs.width * 8 { row[k] = 0 }
-            for k in 0..<theirs.count {
-                let high = Int(theirs.high[k])
-                row[k] = game.ranges[o][high * (high - 1) / 2 + Int(theirs.low[k])]
-            }
-            meter.load(theirs, SIMD4(repeating: address(spare)), ranked: true)
-            let mine = deal.hands[p], rival = deal.rivals[p * 2 + o], most = game.buckets - 1
-            for k in 0..<mine.full * 8 where k < mine.count || (k >= mine.width * 8 && k < mine.width * 8 + mine.tail) {
-                mine.bucket[k] = UInt16(min(most, Int(meter.share(k, rival) * Float(game.buckets))))
-            }
-        }
-    }
-
     /// The river after a sampled turn, for two players. Hands in one bucket play alike, on every river that can follow the turn card,
     /// but each hand still gets its own exact value.
-    private func river(_ layout: Layout, _ above: Frame, _ slot: Int, _ deal: Deal, block: Int, _ pass: Equilibrium.Pass, into out: UnsafeMutablePointer<Float>) {
+    private func river(_ layout: Layout, _ above: Frame, _ slot: Int, _ deal: Deal, block: Int, _ pass: Equilibrium.Pass,
+                       into out: UnsafeMutablePointer<Float>) {
         let p = pass.player, o = 1 - p, width = small.width, buckets = game.buckets
         let mine = deal.hands[p], theirs = deal.hands[o], rival = deal.rivals[p * 2 + o]
         let weights = floats(spare), value = floats(spare + frame.width)
@@ -419,33 +453,41 @@ final class Walker {
         let looks = layout.looks[p]
         for start in stride(from: 0, to: looks.count, by: 4) {
             let batch = looks[start..<min(start + 4, looks.count)]
-            for b in 0..<buckets { (split[b], shown[b], met[b]) = (.zero, .zero, .zero) }
-            for (i, look) in batch.enumerated() {
-                let reach = floats(small.reach + look.source * width)
-                for b in 0..<buckets { split[b][i] = reach[b] }
-                if look.show >= 0 {
-                    let own = floats(small.reach + look.showOwn * width)
-                    for b in 0..<buckets {
-                        shown[b][i] = look.half * own[b]
-                        met[b][i] = look.paid * own[b]
-                    }
+            var half = Four.zero, paid = Four.zero, lost = Four.zero
+            for i in 0..<4 {
+                let reach = lanes + i * width, showing = lanes + (4 + i) * width, meeting = lanes + (8 + i) * width
+                guard i < batch.count else {
+                    for v in 0..<width { (reach[v], showing[v], meeting[v]) = (.zero, .zero, .zero) }
+                    continue
                 }
-                if look.fold >= 0 {
-                    let own = floats(small.reach + look.foldOwn * width)
-                    for b in 0..<buckets { met[b][i] += look.lost * own[b] }
+                let look = batch[start + i]
+                (half[i], paid[i], lost[i]) = (look.show < 0 ? 0 : look.half, look.show < 0 ? 0 : look.paid, look.fold < 0 ? 0 : look.lost)
+                let source = small.reach + look.source * width, show = small.reach + look.showOwn * width, fold = small.reach + look.foldOwn * width
+                for v in 0..<width {
+                    reach[v] = source[v]
+                    showing[v] = show[v] * half[i]
+                    meeting[v] = show[v] * paid[i] + fold[v] * lost[i]
                 }
             }
+            braid(lanes, width: width, into: split)
+            braid(lanes + 4 * width, width: width, into: shown)
+            braid(lanes + 8 * width, width: width, into: met)
             meter.load(theirs, weights, split: split)
             shownSum.update(repeating: .zero, count: buckets)
             metSum.update(repeating: .zero, count: buckets)
             meter.settle(mine, rival, 0..<mine.count, shown: shown, met: met, shownSum: shownSum, metSum: metSum, value: value)
             if pass.learn {
+                unbraid(shownSum, width: width, into: lanes)
+                unbraid(metSum, width: width, into: lanes + 4 * width)
                 for (i, look) in batch.enumerated() {
-                    let show = floats(look.show >= 0 ? small.value + look.show * width : waste)
-                    let fold = floats(look.fold >= 0 ? small.value + look.fold * width : waste)
-                    for b in 0..<buckets {
-                        show[b] = look.half * shownSum[b][i] + look.paid * metSum[b][i]
-                        fold[b] = look.lost * metSum[b][i]
+                    let showing = lanes + i * width, meeting = lanes + (4 + i) * width
+                    if look.show >= 0 {
+                        let out = small.value + look.show * width
+                        for v in 0..<width { out[v] = showing[v] * half[i] + meeting[v] * paid[i] }
+                    }
+                    if look.fold >= 0 {
+                        let out = small.value + look.fold * width
+                        for v in 0..<width { out[v] = meeting[v] * lost[i] }
                     }
                 }
             } else {

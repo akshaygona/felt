@@ -19,14 +19,10 @@ final class Equilibrium {
         var weight: Float = 0
     }
 
-    /// The cards one task deals.
+    /// The cards one task deals: the next card and, when that is a turn card, the rivers to try after it. Indexes into `unseen`.
     struct Pick {
-        /// Index into `next`, when betting goes on after the next card.
-        var card = 0
-        /// Full boards as seen from the current round, for hands that are all-in or checked down.
-        var ends: [Deal] = []
-        /// Full boards as seen from `next[card]`.
-        var rivers: [Deal] = []
+        var card: Int
+        var rivers: [Int] = []
     }
 
     let tree: BetTree
@@ -36,18 +32,16 @@ final class Equilibrium {
     /// By player and combo. Each adds up to 1.
     let ranges: [[Float]]
     let root: Deal
-    /// The deal after every card that can come next.
-    private(set) var next: [Deal] = []
     /// Cards that are not on the board.
     let unseen: [Int]
     /// Hands per vector of eight that share a river strategy when the flop is solved.
     let buckets: Int
 
     private let board: UInt64
-    /// Every full board that can follow a flop, sorted by strength, by the pair of cards that completes it.
-    private var orders: [[UInt16]] = []
-    private let arena = Arena()
-    /// By depth: regrets and strategy sums, in blocks of `blockSize` vectors, one block for each card in `next`.
+    /// The full boards. Turn: by river card. Flop: by `pair`.
+    private let boards: [Deal]
+    private let arena: Arena
+    /// By depth: regrets and strategy sums, in blocks of `blockSize` vectors, one block for each card that can come next.
     private(set) var regrets: [Row] = []
     private(set) var sums: [Row] = []
     private(set) var blockSize: [Int] = []
@@ -59,12 +53,14 @@ final class Equilibrium {
     private var resultCount = 0
 
     var bytes: Int { arena.bytes }
-    func tableWidth(_ depth: Int, _ player: Int) -> Int { widths[min(depth, widths.count - 1)][player] }
+    func tableWidth(_ depth: Int, _ player: Int) -> Int { widths[depth][player] }
 
     init(start: HandState, ranges given: [HandRange], path: [Move], menus: [BetMenu], buckets: Int = 64) {
         let tree = BetTree(start, path: path, menus: menus)
         let board = start.board.reduce(UInt64(0)) { $0 | $1.bit }
         self.tree = tree
+        let arena = Arena()
+        self.arena = arena
         self.board = board
         self.buckets = buckets
         street = start.street
@@ -77,37 +73,27 @@ final class Equilibrium {
         frame = Frame(arena, slots: tree.rounds[0].nodes.count + players, width: width, isMany: players > 2)
         results = frame.value
 
-        let hasLaterBets = tree.nodes[tree.rounds[0].nodes].contains { $0.kind == .deal }
         let ranges = ranges, root = root, unseen = unseen
-        if street == .turn || (street == .flop && hasLaterBets) {
-            next = Self.parallel(unseen.count) { i in
-                let board = board | Card(index: unseen[i]).bit
-                return start.street == .turn
-                    ? Deal(Combos.byStrength(board), isFull: true, ranges: ranges, parent: root)
-                    : Deal(Combos.free(board), isFull: false, ranges: ranges, parent: root)
-            }
-        }
-        if street == .flop {
-            let pairs = (1..<unseen.count).flatMap { b in (0..<b).map { (unseen[$0], unseen[b]) } }
-            orders = Self.parallel(pairs.count) { i in
-                Combos.byStrength(board | Card(index: pairs[i].0).bit | Card(index: pairs[i].1).bit)
-            }
+        switch street {
+        case .turn:
+            boards = Self.parallel(unseen.count) { Deal(Combos.byStrength(board | Card(index: unseen[$0]).bit), isFull: true, ranges: ranges, parent: root) }
+        case .flop:
+            let pairs = (1..<unseen.count).flatMap { b in (0..<b).map { Card(index: unseen[$0]).bit | Card(index: unseen[b]).bit } }
+            let buckets = players == 2 ? buckets : 0
+            boards = Self.parallel(pairs.count) { Deal(Combos.byStrength(board | pairs[$0]), isFull: true, ranges: ranges, parent: root, buckets: buckets) }
+        default:
+            boards = []
         }
 
-        var widths = [root.hands.map(\.width)]
-        if let first = next.first {
-            widths.append(next.reduce(first.hands.map(\.width)) { zip($0, $1.hands).map { max($0, $1.width) } })
-        }
-        widths.append([Int](repeating: buckets / 8, count: players))
-        blockSize = [Int](repeating: 0, count: 3)
+        let first = root.hands.map(\.width)
+        widths = [first, street == .turn ? boards.reduce(first.map { _ in 0 }) { zip($0, $1.hands).map { max($0, $1.width) } } : first,
+                  first.map { _ in buckets / 8 }]
+        blockSize = [0, 0, 0]
         var layouts: [Layout] = []
-        for round in tree.rounds {
-            layouts.append(Layout(tree, round, widths: widths[min(round.depth, widths.count - 1)], used: &blockSize[round.depth]))
-        }
+        for round in tree.rounds { layouts.append(Layout(tree, round, widths: widths[round.depth], used: &blockSize[round.depth])) }
         self.layouts = layouts
-        self.widths = widths
         for depth in 0..<3 {
-            let size = blockSize[depth] * (depth == 0 ? 1 : next.count)
+            let size = blockSize[depth] * (depth == 0 ? 1 : unseen.count)
             regrets.append(arena.take(Eight.self, size))
             sums.append(arena.take(Eight.self, size))
         }
@@ -155,27 +141,13 @@ final class Equilibrium {
 
     // MARK: Dealing
 
-    private func order(_ a: Int, _ b: Int) -> [UInt16] {
-        let i = unseen.firstIndex(of: min(a, b))!, j = unseen.firstIndex(of: max(a, b))!
-        return orders[j * (j - 1) / 2 + i]
-    }
+    private func pair(_ a: Int, _ b: Int) -> Int { max(a, b) * (max(a, b) - 1) / 2 + min(a, b) }
 
-    /// Prepares the boards for one task. `card` indexes `unseen`, and `rivers` are the cards that may follow a turn.
-    func picks(_ cards: [(card: Int, rivers: [Int])]) -> [Pick] {
-        if street == .river { return [] }
-        if street == .turn { return cards.map { Pick(card: $0.card, ends: [next[$0.card]]) } }
-        let hasEnds = layouts[0].open.contains { $0.contains { $0.round < 0 } }
-        return parallel(cards.count) { i, walker in
-            let (card, rivers) = cards[i]
-            var pick = Pick(card: card)
-            if hasEnds { pick.ends = rivers.map { Deal(self.order(self.unseen[card], $0), isFull: true, ranges: self.ranges, parent: self.root) } }
-            if !self.next.isEmpty {
-                pick.rivers = rivers.map { Deal(self.order(self.unseen[card], $0), isFull: true, ranges: self.ranges, parent: self.next[card]) }
-                if self.players == 2 { for river in pick.rivers { walker.share(river) } }
-            }
-            return pick
-        }
-    }
+    /// The full board after `pick` and its j-th river, as seen from the current round.
+    func board(_ pick: Pick, _ j: Int) -> Deal { boards[street == .turn ? pick.card : pair(pick.card, pick.rivers[j])] }
+
+    /// What the players hold in the round after a card.
+    func after(_ card: Int) -> Deal { street == .turn ? boards[card] : root }
 
     /// Runs `body` for every task on all cores. Results do not depend on which core does what.
     private func parallel<T>(_ count: Int, _ body: (Int, Walker) -> T) -> [T] {
@@ -200,19 +172,13 @@ final class Equilibrium {
 
     // MARK: Sweeping
 
-    /// The chance of a card, summed over the cards that `alive` players with two cards each leave open. `dealt` cards are on the board.
-    static func cards(dealt: Int, alive: Int) -> Float {
-        let left = Float(50 - dealt)
-        return left * Float(pow(Double(1 - 2 / left), Double(alive - 1)))
-    }
-
     /// Works out what every node of the current round is worth to one player, and leaves it in `frame.value`.
     func sweep(_ pass: Pass, _ picks: [Pick]) {
         let layout = layouts[0], open = layout.open[pass.player], width = frame.width, walker = walkers[0]
         walker.down(layout, frame, root, block: 0, pass)
         walker.ends(layout, frame, root, pass)
         if !open.isEmpty, !root.isFull {
-            let size = open.count * width
+            let isMany = players > 2, size = open.count * width * (isMany ? 2 : 1), vectors = root.hands[pass.player].full
             if resultCount < picks.count * size {
                 resultCount = picks.count * size
                 results = arena.take(Eight.self, resultCount)
@@ -223,19 +189,23 @@ final class Equilibrium {
                 rows.update(repeating: .zero, count: size)
                 walker.open(layout, self.frame, picks[i], pass, into: rows)
             }
+            // Two players' four cards leave 45 or 44 cards that can come next, whatever they are.
             let dealt = 52 - unseen.count
+            let next = Float(unseen.count) / Float(picks.count * (48 - dealt))
             for (i, leaf) in open.enumerated() {
-                var scale = Float(unseen.count) / (Float(picks.count) * Self.cards(dealt: dealt, alive: leaf.alive))
-                if leaf.round < 0, street == .flop {
-                    scale *= Float(unseen.count - 1) / (Float(picks[0].ends.count) * Self.cards(dealt: 4, alive: leaf.alive))
-                }
+                let scale = leaf.round < 0 && street == .flop ? next * Float(unseen.count - 1) / Float(picks[0].rivers.count * 44) : next
                 let row = frame.value + leaf.slot * width
-                for v in 0..<root.hands[pass.player].full {
-                    var total = Eight.zero
+                for v in 0..<vectors {
+                    var total = Eight.zero, weight = Eight.zero
                     for task in 0..<picks.count { total += results[task * size + i * width + v] }
-                    row[v] = total * scale
+                    if isMany {
+                        for task in 0..<picks.count { weight += results[task * size + (open.count + i) * width + v] }
+                        row[v] = total / (weight + 1e-20)
+                    } else {
+                        row[v] = total * scale
+                    }
                 }
-                walker.times(row, leaf.folded, frame, root.hands[pass.player].full)
+                walker.times(row, leaf.met, frame, vectors)
             }
         }
         walker.up(layout, frame, root.hands[pass.player], block: 0, pass)
@@ -270,27 +240,20 @@ struct Frame {
     /// The weight each hand of the player who moved last still has, and what the player that is learning gets with each hand.
     let reach: Row
     let value: Row
-    /// Three or more players: the rival weight each hand can meet, and on a full board also what it beats and does not lose to.
+    /// Three or more players: the rival weight each hand can meet.
     let met: Row
-    let won: Row
-    let notLost: Row
-    let all: Row
 
     init(_ arena: Arena, slots: Int, width: Int, isMany: Bool) {
         self.width = width
-        func rows(_ needed: Bool = true) -> Row { arena.take(Eight.self, needed ? slots * width : 1) }
-        reach = rows()
-        value = rows()
-        met = rows(isMany)
-        won = rows(isMany)
-        notLost = rows(isMany)
-        all = rows(isMany)
+        reach = arena.take(Eight.self, slots * width)
+        value = arena.take(Eight.self, slots * width)
+        met = arena.take(Eight.self, isMany ? slots * width : 1)
     }
 }
 
 /// A betting round the way the sweeps read it. A slot is a row of a `Frame`: `player` stands for what that player held when the
 /// round began, and `players + i` for the i-th node of the round.
-struct Layout {
+final class Layout {
     struct Act {
         var slot = 0, player = 0, child = 0, count = 0
         /// Where the player's reach before this move is, and where its strategy starts in a block.
@@ -321,6 +284,7 @@ struct Layout {
         var slot = 0
         var open = -1
         var paid: Float = 0
+        /// Positions in `ranked`.
         var rivals: [Int] = []
         var folded: [Int] = []
         /// The rivals in each pot, as positions in `rivals`, and the rivals who cannot win it.
@@ -331,43 +295,59 @@ struct Layout {
     struct Open {
         var slot = 0
         var round = -1
-        var alive = 0
-        var rivals: [(player: Int, slot: Int)] = []
-        var folded: [Int] = []
+        /// Two players: what the rival holds there.
+        var rival = 0
+        /// Three or more players: what every rival holds there.
+        var met: [Int] = []
     }
 
-    var depth: Int
-    var nodes: Int
-    var players: [Int]
-    var acts: [Act] = []
-    // By the player that is learning.
-    var looks: [[Look]]
-    var folds: [[Look]]
-    var closes: [[Close]]
-    var shows: [[Show]]
-    var open: [[Open]]
-    /// Three or more players, by learner and rival: the rival's slots that ends and folds need, and those that showdowns need.
-    var met: [[[Int]]]
-    var ranked: [[[Int]]]
-    private var sources: [Int] = []
+    let depth: Int
+    let nodes: Int
+    let players: [Int]
+    let acts: UnsafeMutableBufferPointer<Act>
+    // By the player that is learning. Looks with a showdown come first.
+    let looks: [UnsafeMutableBufferPointer<Look>]
+    let folds: [UnsafeMutableBufferPointer<Look>]
+    let closes: [[Close]]
+    let shows: [[Show]]
+    let open: [[Open]]
+    /// Three or more players, by learner: the rivals' slots that folds and later showdowns need, and those that showdowns compare hands with.
+    let met: [[(player: Int, slot: Int)]]
+    let ranked: [[(player: Int, slot: Int)]]
+    private let sources: [Int]
 
     /// The slot with what `player` still holds at a node.
     func source(_ slot: Int, _ player: Int) -> Int { sources[(slot - looks.count) * looks.count + player] }
+
+    deinit { (looks + folds).forEach { $0.deallocate() }; acts.deallocate() }
+
+    private static func keep<T>(_ list: [T]) -> UnsafeMutableBufferPointer<T> {
+        let buffer = UnsafeMutableBufferPointer<T>.allocate(capacity: list.count)
+        _ = buffer.initialize(from: list)
+        return buffer
+    }
 
     init(_ tree: BetTree, _ round: BetTree.Round, widths: [Int], used: inout Int) {
         let count = tree.seats.count, first = round.nodes.lowerBound
         depth = round.depth
         nodes = round.nodes.count
-        players = tree.nodes[first].alive
-        looks = .init(repeating: [], count: count)
-        folds = looks
-        closes = .init(repeating: [], count: count)
-        shows = .init(repeating: [], count: count)
-        open = .init(repeating: [], count: count)
-        met = .init(repeating: .init(repeating: [], count: count), count: count)
-        ranked = met
+        let players = tree.nodes[first].alive
+        self.players = players
+        var acts: [Act] = []
+        var looks = [[Look]](repeating: [], count: count)
+        var closes = [[Close]](repeating: [], count: count)
+        var shows = [[Show]](repeating: [], count: count)
+        var open = [[Open]](repeating: [], count: count)
+        var met = [[(player: Int, slot: Int)]](repeating: [], count: count)
+        var ranked = met
+        func find(_ list: inout [(player: Int, slot: Int)], _ player: Int, _ slot: Int) -> Int {
+            if let at = list.firstIndex(where: { $0.slot == slot }) { return at }
+            list.append((player, slot))
+            return list.count - 1
+        }
         let isRiver = round.street == .river
-        sources = round.source.enumerated().map { $1 < 0 ? $0 % count : count + $1 - first }
+        let sources = round.source.enumerated().map { $1 < 0 ? $0 % count : count + $1 - first }
+        self.sources = sources
 
         for (i, node) in tree.nodes[round.nodes].enumerated() {
             let slot = count + i
@@ -385,9 +365,7 @@ struct Layout {
                 let total = node.pots.reduce(0) { $0 + $1.amount }
                 let isShow = isIn && node.alive.count > 1 && node.kind == .end
                 if isIn, node.kind == .deal || (isShow && !isRiver) {
-                    open[p].append(Open(slot: slot, round: node.kind == .deal ? node.child : -1, alive: node.alive.count,
-                                        rivals: node.alive.filter { $0 != p }.map { ($0, source($0)) },
-                                        folded: rivals.filter { !node.alive.contains($0) }.map(source)))
+                    open[p].append(Open(slot: slot, round: node.kind == .deal ? node.child : -1, rival: source(rivals[0]), met: count == 2 ? [] : rivals.map(source)))
                 }
                 if count == 2 {
                     guard node.kind == .end || !isIn else { continue }
@@ -410,27 +388,22 @@ struct Layout {
                     let pots = node.pots.filter { $0.players.contains(p) }.map { pot in
                         (pot.amount, live.indices.filter { pot.players.contains(live[$0]) }, live.indices.filter { !pot.players.contains(live[$0]) })
                     }
-                    shows[p].append(Show(slot: slot, open: isRiver ? -1 : open[p].count - 1, paid: node.paid[p], rivals: live.map(source),
+                    shows[p].append(Show(slot: slot, open: isRiver ? -1 : open[p].count - 1, paid: node.paid[p], rivals: live.map { find(&ranked[p], $0, source($0)) },
                                          folded: rivals.filter { !node.alive.contains($0) }.map(source), pots: pots))
                 } else if !isIn || node.alive.count == 1 {
                     closes[p].append(Close(slot: slot, amount: (isIn ? total : 0) - node.paid[p], rivals: rivals.map(source)))
                 }
-                if count > 2 {
-                    for o in rivals {
-                        let slot = source(o)
-                        if isShow && node.alive.contains(o) {
-                            if !ranked[p][o].contains(slot) { ranked[p][o].append(slot) }
-                        } else if !(isIn && node.alive.contains(o) && node.kind == .deal), !met[p][o].contains(slot) {
-                            met[p][o].append(slot)
-                        }
-                    }
-                }
+                if count > 2 { for o in rivals where !(isShow && isRiver && node.alive.contains(o)) { _ = find(&met[p], o, source(o)) } }
             }
         }
-        // Batches of four that hold only folds are cheaper.
-        for p in 0..<count {
-            looks[p].sort { ($0.show >= 0 ? 0 : 1, $0.source) < ($1.show >= 0 ? 0 : 1, $1.source) }
-            folds[p] = looks[p].filter { $0.fold >= 0 }
-        }
+        for p in 0..<count { looks[p].sort { ($0.show >= 0 ? 0 : 1, $0.source) < ($1.show >= 0 ? 0 : 1, $1.source) } }
+        self.acts = Self.keep(acts)
+        self.looks = looks.map(Self.keep)
+        folds = looks.map { Self.keep($0.filter { $0.fold >= 0 }) }
+        self.closes = closes
+        self.shows = shows
+        self.open = open
+        self.met = met
+        self.ranked = ranked
     }
 }

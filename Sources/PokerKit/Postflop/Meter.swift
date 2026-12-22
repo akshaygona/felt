@@ -54,8 +54,8 @@ struct Meter {
             let b = byCard[l] + x
             byCard[l] = b
             if ranked {
-                sharing[2 * k + 2] = a
-                sharing[2 * k + 3] = b
+                sharing[2 &* k &+ 2] = a
+                sharing[2 &* k &+ 3] = b
             }
         }
         for q in 0..<2 * list.width {
@@ -89,8 +89,8 @@ struct Meter {
             byCard[h] = a
             let b = byCard[l] + x
             byCard[l] = b
-            sharing[2 * k + 2] = a
-            sharing[2 * k + 3] = b
+            sharing[2 &* k &+ 2] = a
+            sharing[2 &* k &+ 3] = b
         }
         before[list.count] = sum
         single[list.count] = .zero
@@ -113,16 +113,11 @@ struct Meter {
                 xs += showdown
                 ys += all
                 value[k] += (x * showdown + y * all).sum()
-                k += 1
+                k &+= 1
             } while k < hands.upperBound && mine.bucket[k] == bucket
             shownSum[b] += xs
             metSum[b] += ys
         }
-    }
-
-    /// The share of the rival's range that a hand beats, counting ties as half and ignoring card removal.
-    func share(_ k: Int, _ rival: Deal.Rival) -> Float {
-        (before[Int(rival.below[k])][0] + before[Int(rival.upTo[k])][0]) / (2 * sum[0])
     }
 
     /// The rival weight a hand can meet at all.
@@ -214,4 +209,21 @@ final class Arena {
 
     private var sizes: [Int] = []
     deinit { for (block, size) in zip(blocks, sizes) { munmap(block, size) } }
+}
+
+/// Four rows, one entry per bucket, become one list with four entries per bucket, and back.
+func braid(_ rows: Row, width: Int, into list: UnsafeMutablePointer<Four>) {
+    let rows = UnsafeMutableRawPointer(rows).assumingMemoryBound(to: Four.self), stride = 2 * width
+    for q in 0..<stride {
+        let x = transpose(rows[q], rows[q &+ stride], rows[q &+ 2 &* stride], rows[q &+ 3 &* stride])
+        (list[4 &* q], list[4 &* q &+ 1], list[4 &* q &+ 2], list[4 &* q &+ 3]) = x
+    }
+}
+
+func unbraid(_ list: UnsafeMutablePointer<Four>, width: Int, into rows: Row) {
+    let rows = UnsafeMutableRawPointer(rows).assumingMemoryBound(to: Four.self), stride = 2 * width
+    for q in 0..<stride {
+        let x = transpose(list[4 &* q], list[4 &* q &+ 1], list[4 &* q &+ 2], list[4 &* q &+ 3])
+        (rows[q], rows[q &+ stride], rows[q &+ 2 &* stride], rows[q &+ 3 &* stride]) = x
+    }
 }

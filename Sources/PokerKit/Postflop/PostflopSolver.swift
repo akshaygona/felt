@@ -7,71 +7,131 @@ package struct PostflopReport: Sendable {
     package let seconds: Double
     /// Average value for each player who was in the hand, in cents, before any money of this round is counted. Two players: adds up to the pot.
     package let worth: [Double]
+    /// What one player could still gain by answering perfectly, averaged over the players, as a share of the pot. Only when measured.
+    package let gap: Double?
+}
+
+/// How much work goes into one spot.
+package struct PostflopPlan: Sendable {
+    /// One menu per betting round, starting with the current one.
+    package var menus: [BetMenu]
+    package var iterations: Int
+    /// Two players, not on the flop: stop as soon as the gap is below this share of the pot.
+    package var target = 0.0
+    /// Slower devices stop here, with what they have.
+    package var seconds = Double.infinity
+    /// Measure the gap at the end. On the flop that takes longer than solving.
+    package var measure = false
+
+    package init(menus: [BetMenu], iterations: Int, target: Double = 0, seconds: Double = .infinity, measure: Bool = false) {
+        self.menus = menus
+        self.iterations = iterations
+        self.target = target
+        self.seconds = seconds
+        self.measure = measure
+    }
+
+    package init(_ start: HandState, _ effort: Effort) {
+        let isFull = effort == .full
+        seconds = isFull ? 5 : 1
+        switch (start.alive.count, start.street) {
+        case (2, .river):
+            menus = [BetMenu(bets: [0.33, 0.75, 1.5], raises: [0.6], allIn: 1.5)]
+            iterations = isFull ? 1000 : 150
+            target = 0.001
+        case (2, .turn):
+            menus = [BetMenu(bets: [0.5, 1], raises: [0.6], allIn: 1.5, limit: 3), BetMenu(bets: [0.75], raises: [0.6], allIn: 1.5, limit: 2)]
+            iterations = isFull ? 250 : 50
+            target = 0.002
+        case (2, _):
+            menus = [BetMenu(bets: [0.33, 0.75], raises: [0.6], allIn: 1.5, limit: 2), BetMenu(bets: [0.66], raises: [0.6], allIn: 1, limit: 2),
+                     BetMenu(bets: [0.75], raises: [0.6], allIn: 1, limit: 2)]
+            iterations = isFull ? 200 : 40
+        case (3, let street):
+            menus = [BetMenu(bets: street == .river ? [0.5, 1] : [0.33, 0.75], raises: [0.6], allIn: 1.5, limit: 2)]
+            iterations = isFull ? 200 : 60
+        case (4, _):
+            menus = [BetMenu(bets: [0.5], raises: [0.6], allIn: 1.5, limit: 2)]
+            iterations = isFull ? 150 : 40
+        case (let count, _):
+            menus = [BetMenu(bets: [0.66], raises: [0.6], allIn: 1, limit: 1, crowd: count > 6 ? 2 : .max)]
+            iterations = isFull ? 100 : 30
+        }
+    }
 }
 
 package enum PostflopSolver {
     static func solve(_ spot: Spot, effort: Effort, progress: ((RoundSolution) -> Void)?) -> RoundSolution {
-        run(spot, menus: menus(spot), iterations: 200).solution
+        run(spot, PostflopPlan(spot.start, effort), progress: progress).solution
     }
 
-    static func menus(_ spot: Spot) -> [BetMenu] {
-        [BetMenu(bets: [0.33, 0.75], raises: [0.6]), BetMenu(bets: [0.75], raises: [0.6]), BetMenu(bets: [0.75])].suffix(4 - spot.start.street.rawValue)
-    }
-
-    package static func run(_ spot: Spot, menus: [BetMenu], iterations: Int, target: Double = 0, measure: Bool = false,
-                            progress: ((RoundSolution) -> Void)? = nil) -> PostflopReport {
+    package static func run(_ spot: Spot, _ plan: PostflopPlan, progress: ((RoundSolution) -> Void)? = nil) -> PostflopReport {
         let clock = Date()
-        let game = Equilibrium(start: spot.start, ranges: spot.ranges, path: spot.path, menus: menus)
+        let game = Equilibrium(start: spot.start, ranges: spot.ranges, path: spot.path, menus: plan.menus)
+        let cards = game.unseen.count, isHeadsUp = game.players == 2, pot = Double(spot.start.pot)
         var random = SplitMix(state: 1)
-        let cards = game.unseen.count
-        // The rivers that follow each turn card, in an order that visits all of them before any comes back.
-        let rivers = (0..<cards).map { i in game.unseen.enumerated().filter { $0.offset != i }.map(\.element).shuffled(using: &random) }
-        let pot = Double(spot.start.pot)
-
-        func picks(_ t: Int, rivers count: Int) -> [Equilibrium.Pick] {
-            guard game.street != .river else { return [] }
-            return game.picks((0..<cards).map { i in (i, game.street == .turn ? [] : (0..<count).map { rivers[i][(t + $0) % (cards - 1)] }) })
-        }
-        func exploitability() -> Double {
-            let all = picks(0, rivers: cards - 1)
-            return (game.worth(0, best: true, all) + game.worth(1, best: true, all) - pot) / 2 / pot
+        // The order in which runouts are looked at. Every one comes up once before any comes back.
+        let runouts: [[Equilibrium.Pick]] = switch spot.start.street {
+        case .flop where isHeadsUp: (0..<cards).map { i in (0..<cards).filter { $0 != i }.shuffled(using: &random).map { .init(card: i, rivers: [$0]) } }
+        case .flop: [(1..<cards).flatMap { b in (0..<b).map { .init(card: b, rivers: [$0]) } }.shuffled(using: &random)]
+        case .turn: [(0..<cards).map { .init(card: $0) }.shuffled(using: &random)]
+        default: []
         }
 
-        var done = 0, gap: Double?
-        for t in 1...iterations {
-            if Task.isCancelled { break }
-            let now = picks(t, rivers: 1)
-            let old = Double(t - 1)
+        /// The runouts for iteration `t`, or for an answer after `t` iterations. Two players: every card that can come next, and on the
+        /// flop one river after each while learning.
+        func picks(_ t: Int, isAnswer: Bool = false) -> [Equilibrium.Pick] {
+            guard spot.start.street != .river else { return [] }
+            if isHeadsUp, spot.start.street == .turn { return runouts[0] }
+            let count = isAnswer ? isHeadsUp ? min(cards - 1, max(4, t / 4)) : min(runouts[0].count, 10 * t) : isHeadsUp ? 1 : 12
+            let start = isAnswer ? 0 : t * count
+            if isHeadsUp { return runouts.map { list in .init(card: list[0].card, rivers: (0..<count).map { list[(start + $0) % list.count].rivers[0] }) } }
+            return (0..<count).map { runouts[0][(start + $0) % runouts[0].count] }
+        }
+        func gap(_ worth: [Double]?) -> Double {
+            let all = picks(.max / 6, isAnswer: true)
+            let best = (0..<game.players).reduce(0) { $0 + game.worth($1, best: true, all) }
+            return (best - (worth?.reduce(0, +) ?? pot)) / Double(game.players) / pot
+        }
+        func answer(_ t: Int, gap: Double? = nil) -> (RoundSolution, [Double]) {
+            let all = picks(t, isAnswer: true)
+            var worth: [Double] = []
+            var strategies = [NodeStrategy?](repeating: nil, count: game.tree.moves.count)
             for p in 0..<game.players {
-                game.sweep(.init(player: p, learn: true, above: Float(pow(old, 1.5) / (pow(old, 1.5) + 1)), below: 0.5,
-                                 weight: Float(pow(Double(t) / 100, 2))), now)
+                worth.append(game.worth(p, best: false, all))
+                for act in game.layouts[0].acts where act.player == p { strategies[act.slot - game.players] = game.strategy(act) }
             }
-            done = t
-            if target > 0, game.players == 2, t % 25 == 0 {
-                gap = exploitability()
-                if gap! < target { break }
+            let tree = game.tree, answers = strategies
+            return (RoundSolution(isEstimate: !isHeadsUp, exploitability: isHeadsUp ? gap : nil) { path in
+                var node = 0
+                for move in path {
+                    guard let m = tree.moves[node].firstIndex(of: move) else { return nil }
+                    node = tree.nodes[node].child + m
+                }
+                return answers[node]
+            }, worth)
+        }
+
+        var done = 0, reached: Double?
+        while done < plan.iterations, !Task.isCancelled, Date().timeIntervalSince(clock) < plan.seconds {
+            let old = Double(done)
+            done += 1
+            let now = picks(done)
+            for p in 0..<game.players {
+                // Discounted regrets: early mistakes fade, and the average leans on late strategies.
+                game.sweep(.init(player: p, learn: true, above: Float(pow(old, 1.5) / (pow(old, 1.5) + 1)), below: Float(sqrt(old) / (sqrt(old) + 1)),
+                                 weight: Float(pow(Double(done) / 100, 4))), now)
             }
+            if plan.target > 0, done % 25 == 0 {
+                reached = gap(nil)
+                if reached! < plan.target { break }
+            }
+            if let progress, done == 16 || done == 64 { progress(answer(done).0) }
         }
         let seconds = Date().timeIntervalSince(clock)
-        if measure, game.players == 2, gap == nil { gap = exploitability() }
-
-        let all = picks(0, rivers: min(16, cards - 1))
-        var worth: [Double] = []
-        var strategies = [NodeStrategy?](repeating: nil, count: game.tree.moves.count)
-        for p in 0..<game.players {
-            worth.append(game.worth(p, best: false, all))
-            for act in game.layouts[0].acts where act.player == p { strategies[act.slot - game.players] = game.strategy(act) }
-        }
-        let tree = game.tree, answers = strategies
-        let solution = RoundSolution(isEstimate: game.players > 2, exploitability: gap) { path in
-            var node = 0
-            for move in path {
-                guard let m = tree.moves[node].firstIndex(of: move) else { return nil }
-                node = tree.nodes[node].child + m
-            }
-            return answers[node]
-        }
-        return PostflopReport(solution: solution, iterations: done, seconds: seconds, worth: worth)
+        if plan.measure, isHeadsUp, reached == nil || done % 25 != 0 { reached = gap(nil) }
+        let (solution, worth) = answer(done, gap: reached)
+        return PostflopReport(solution: solution, iterations: done, seconds: seconds, worth: worth, gap: plan.measure ? isHeadsUp ? reached : gap(worth) : reached)
     }
 }
 
