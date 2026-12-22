@@ -1,0 +1,61 @@
+# Xcode project definition. Regenerate Felt.xcodeproj and App/Info.plist with `xcodegen`.
+name: Felt
+options:
+  bundleIdPrefix: com.akshaygona
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  SWIFT_VERSION: "6.0"
+packages:
+  Felt:
+    path: .
+targets:
+  Felt:
+    type: application
+    platform: iOS
+    sources: App
+    dependencies:
+      - package: Felt
+        product: FeltUI
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.akshaygona.felt
+      TARGETED_DEVICE_FAMILY: "1"
+      ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Felt
+        LSApplicationCategoryType: public.app-category.education
+        LSRequiresIPhoneOS: true
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIUserInterfaceStyle: Dark
+        # Both show the Documents folder in the Files app, which is how the owner backs up. Xcode has no
+        # build setting for the first one, so these keys live in a real Info.plist.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+  # Not called FeltUITests: the package already has a test target with that name.
+  UITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: UITests
+    dependencies:
+      - target: Felt
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Felt:
+    build:
+      targets:
+        Felt: all
+        UITests: [test]
+    test:
+      # Release, because the solver is too slow to play against in a debug build.
+      config: Release
+      targets: [UITests]
+      # The default is a video of every test, which slows a GitHub runner down.
+      preferredScreenCaptureFormat: screenshots

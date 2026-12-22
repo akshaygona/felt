@@ -68,23 +68,55 @@ public struct GradedMove: Identifiable, Sendable {
 }
 
 /// Follows a hand street by street, keeps track of what everyone can hold, and answers what to do.
+///
+/// Every betting round is solved once, in the background. It keeps improving while the hand goes on, and whoever asks gets
+/// the best answer so far, so recording a hand quickly never means starting over.
 public actor Advisor {
-    private struct Round {
+    typealias Solve = @Sendable (Spot, Effort, @escaping (RoundSolution) -> Void) -> RoundSolution
+
+    /// A betting round that is solved, or on its way. Only touched on the actor.
+    private final class Round: @unchecked Sendable {
         let spot: Spot
-        let solution: RoundSolution
+        /// The best answer so far.
+        var solution: RoundSolution?
+        /// Goes up with every better answer.
+        var version = 0
+        var isFinal = false
+        /// The next street began before the answer was finished.
+        var isCut = false
+        /// How many callers need this round right now.
+        var users = 0
+        var work: Task<Void, Never>?
+
+        init(_ spot: Spot) { self.spot = spot }
+
+        func covers(_ path: [Move]) -> Bool {
+            if path == spot.path { return true }
+            guard let solution else { return false }
+            return path.indices.allSatisfy { solution.node(Array(path.prefix($0)))?.moves.contains(path[$0]) == true }
+        }
     }
 
     /// Nobody plays exactly like the solver, so a hand it would never play this way keeps a small chance.
     private static let doubt: Float = 0.005
 
     private let effort: Effort
-    /// Solved betting rounds of the current hand, by street.
-    private var solved: [Street: Round] = [:]
+    private let solve: Solve
+    private var rounds: [Street: Round] = [:]
+    /// Callers that sleep until something in `rounds` changes.
+    private var sleepers: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var tickets = 0
 
-    public init(effort: Effort = .full) { self.effort = effort }
+    public init(effort: Effort = .full) { self.init(effort: effort) { Solver.solve($0, effort: $1, progress: $2) } }
+
+    init(effort: Effort, solve: @escaping Solve) {
+        self.effort = effort
+        self.solve = solve
+    }
+
+    deinit { for round in rounds.values { round.work?.cancel() } }
 
     /// The best move for the hero, first quickly and then refined. Finishes at once when it is not the hero's turn.
-    /// Stop reading the stream to cancel the work.
     public nonisolated func advice(for hand: Hand) -> AsyncStream<Advice> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let task = Task.detached(priority: .userInitiated) {
@@ -96,23 +128,23 @@ public actor Advisor {
     }
 
     /// The strategy for whoever acts next. Practice opponents play from it, and calling it early means the
-    /// answer is ready by the time it is needed.
+    /// answer is ready by the time it is needed. Nil when the task was cancelled.
     @discardableResult
-    public func strategy(for hand: Hand) -> NodeStrategy? {
-        guard let (rounds, ranges) = follow(hand), let last = rounds.last else { return nil }
-        let spot = Spot(start: last.start, ranges: ranges, path: last.path)
-        return solve(spot)?.node(last.path)
+    public func strategy(for hand: Hand) async -> NodeStrategy? {
+        guard let spot = await follow(hand) else { return nil }
+        return await solution(spot)?.node(spot.path)
     }
 
     /// Grades every decision the hero made.
-    public func review(_ hand: Hand) -> [GradedMove] {
+    public func review(_ hand: Hand) async -> [GradedMove] {
         guard let hero = hand.cards[hand.hero], hero.count == 2 else { return [] }
         var graded: [GradedMove] = []
         var ranges = [HandRange](repeating: .full, count: hand.seats.count)
         var event = 0
         for round in Self.rounds(of: hand) {
-            let spot = Spot(start: round.start, ranges: ranges, path: round.path)
-            guard let solution = solve(spot) else { return graded }
+            // Nothing is left to grade once the hero has folded or nobody can bet.
+            guard !round.start.folded[hand.hero], round.start.stacks[hand.hero] > 0, round.start.actor != nil else { return graded }
+            guard let solution = await solution(Spot(start: round.start, ranges: ranges, path: round.path)) else { return graded }
             var state = round.start
             for (i, move) in round.path.enumerated() {
                 let path = Array(round.path.prefix(i))
@@ -130,38 +162,124 @@ public actor Advisor {
         return graded
     }
 
-    private func advise(_ hand: Hand, report: @escaping @Sendable (Advice) -> Void) {
+    private func advise(_ hand: Hand, report: @Sendable (Advice) -> Void) async {
         let state = hand.state
-        guard state.actor == hand.hero, hand.heroCards.count == 2, let (rounds, ranges) = follow(hand), let last = rounds.last else { return }
-        let spot = Spot(start: last.start, ranges: ranges, path: last.path)
-
-        func answer(_ solution: RoundSolution, isFinal: Bool) -> Advice? {
-            var now = ranges
-            for (i, move) in last.path.enumerated() {
-                guard let node = solution.node(Array(last.path.prefix(i))) else { return nil }
-                Self.narrow(&now, by: move, at: node)
+        guard state.actor == hand.hero, hand.heroCards.count == 2, let spot = await follow(hand), let round = await join(spot, isLive: true) else { return }
+        defer { leave(round) }
+        var shown = 0
+        while !Task.isCancelled {
+            guard round.version > shown, let solution = round.solution else { await change(); continue }
+            shown = round.version
+            var ranges = spot.ranges
+            for (i, move) in spot.path.enumerated() {
+                if let node = solution.node(Array(spot.path.prefix(i))) { Self.narrow(&ranges, by: move, at: node) }
             }
-            return solution.node(last.path).map {
-                Self.advice(hand: hand, state: state, node: $0, solution: solution, path: last.path, ranges: now, isFinal: isFinal)
+            if let node = solution.node(spot.path) {
+                report(Self.advice(hand: hand, state: state, node: node, solution: solution, path: spot.path, ranges: ranges, isFinal: round.isFinal))
             }
+            if round.isFinal { return }
         }
-
-        let solution = solve(spot) { early in answer(early, isFinal: false).map(report) }
-        if let solution, let advice = answer(solution, isFinal: true) { report(advice) }
     }
 
-    /// Replays the finished betting rounds, and returns every round plus the ranges at the start of the last one.
-    private func follow(_ hand: Hand) -> (rounds: [(start: HandState, path: [Move])], ranges: [HandRange])? {
-        let rounds = Self.rounds(of: hand)
+    /// Goes through the finished betting rounds and returns the one being played, with what everyone can hold as it began.
+    /// Nil when the task was cancelled.
+    private func follow(_ hand: Hand) async -> Spot? {
+        let all = Self.rounds(of: hand)
         var ranges = [HandRange](repeating: .full, count: hand.seats.count)
-        for round in rounds.dropLast() {
-            guard let solution = solve(Spot(start: round.start, ranges: ranges, path: round.path)) else { return nil }
-            for (i, move) in round.path.enumerated() {
-                guard let node = solution.node(Array(round.path.prefix(i))) else { return nil }
+        for (start, path) in all.dropLast() {
+            guard let round = await join(Spot(start: start, ranges: ranges, path: path)) else { return nil }
+            defer { leave(round) }
+            // The hand has moved on. What is known by now has to do, unless someone else still waits for the rest.
+            while round.solution == nil || (!round.isFinal && round.users > 1) {
+                await change()
+                if Task.isCancelled { return nil }
+            }
+            if !round.isFinal {
+                (round.isFinal, round.isCut) = (true, true)
+                round.work?.cancel()
+            }
+            for (i, move) in path.enumerated() {
+                guard let node = round.solution?.node(Array(path.prefix(i))) else { return nil }
                 Self.narrow(&ranges, by: move, at: node)
             }
         }
-        return (rounds, ranges)
+        return all.last.map { Spot(start: $0.start, ranges: ranges, path: $0.path) }
+    }
+
+    /// The finished answer for a round. Nil when the task was cancelled.
+    private func solution(_ spot: Spot) async -> RoundSolution? {
+        guard let round = await join(spot) else { return nil }
+        defer { leave(round) }
+        while !round.isFinal {
+            await change()
+            if Task.isCancelled { return nil }
+        }
+        return round.solution
+    }
+
+    /// The round `spot` describes: the one that is there already if it covers these moves, or a new one. `isLive` means the
+    /// hero is about to act on it, which a round that was cut short is not good enough for. Nil when the task was cancelled.
+    /// `leave` it when done.
+    private func join(_ spot: Spot, isLive: Bool = false) async -> Round? {
+        while let old = rounds[spot.start.street], !Task.isCancelled {
+            let isSame = old.spot.start == spot.start && old.spot.ranges == spot.ranges
+            if isSame, old.covers(spot.path), !(isLive && old.isCut) {
+                old.users += 1
+                return old
+            }
+            // Its first answer will tell whether it covers these moves. And a spot that someone still waits for comes first.
+            guard old.solution == nil && isSame && spot.path.starts(with: old.spot.path) || old.users > 0 && !old.isFinal else { break }
+            await change()
+        }
+        if Task.isCancelled { return nil }
+        rounds[spot.start.street]?.work?.cancel()
+        let round = Round(spot), effort = effort, solve = solve
+        rounds[spot.start.street] = round
+        round.users = 1
+        let answers = AsyncStream<(RoundSolution, isFinal: Bool)>(bufferingPolicy: .bufferingNewest(1)) { stream in
+            let task = Task.detached(priority: .userInitiated) {
+                stream.yield((solve(spot, effort) { stream.yield(($0, false)) }, true))
+                stream.finish()
+            }
+            stream.onTermination = { _ in task.cancel() }
+        }
+        round.work = Task { [weak self] in
+            for await (better, isFinal) in answers { await self?.improve(round, better, isFinal: isFinal) }
+        }
+        return round
+    }
+
+    private func improve(_ round: Round, _ better: RoundSolution, isFinal: Bool) {
+        guard !round.isFinal else { return }
+        (round.solution, round.isFinal) = (better, isFinal)
+        round.version += 1
+        wake()
+    }
+
+    private func leave(_ round: Round) {
+        round.users -= 1
+        wake()
+    }
+
+    /// Sleeps until something in `rounds` changes or the task is cancelled.
+    private func change() async {
+        tickets += 1
+        let ticket = tickets
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { sleeper in
+                if Task.isCancelled { sleeper.resume() } else { sleepers[ticket] = sleeper }
+            }
+        } onCancel: {
+            Task { await self.wake(ticket) }
+        }
+    }
+
+    private func wake(_ ticket: Int) { sleepers.removeValue(forKey: ticket)?.resume() }
+
+    private func wake() {
+        let all = sleepers.values
+        sleepers = [:]
+        for sleeper in all { sleeper.resume() }
     }
 
     private static func rounds(of hand: Hand) -> [(start: HandState, path: [Move])] {
@@ -183,24 +301,6 @@ public actor Advisor {
     private static func narrow(_ ranges: inout [HandRange], by move: Move, at node: NodeStrategy) {
         guard let m = node.moves.firstIndex(of: move) else { return }
         for c in 0..<Combo.count { ranges[node.seat].weights[c] *= node.frequency[m][c] + doubt }
-    }
-
-    /// Solves a round, or reuses the last answer for it when that already covers these moves.
-    /// Returns nil when the work was cancelled.
-    private func solve(_ spot: Spot, progress: ((RoundSolution) -> Void)? = nil) -> RoundSolution? {
-        if let round = solved[spot.start.street], round.spot.start == spot.start, round.spot.ranges == spot.ranges,
-           covers(round.solution, spot.path) { return round.solution }
-        let solution = Solver.solve(spot, effort: effort, progress: progress)
-        if Task.isCancelled { return nil }
-        solved[spot.start.street] = Round(spot: spot, solution: solution)
-        return solution
-    }
-
-    private func covers(_ solution: RoundSolution, _ path: [Move]) -> Bool {
-        for (i, move) in path.enumerated() {
-            guard let node = solution.node(Array(path.prefix(i))), node.moves.contains(move) else { return false }
-        }
-        return true
     }
 
     private static func advice(hand: Hand, state: HandState, node: NodeStrategy, solution: RoundSolution, path: [Move],
