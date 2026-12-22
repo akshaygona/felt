@@ -1,3 +1,5 @@
+import Dispatch
+
 /// The best move for the hero at one decision, and why.
 public struct Advice: Sendable {
     public struct Option: Hashable, Identifiable, Sendable {
@@ -67,6 +69,16 @@ public struct GradedMove: Identifiable, Sendable {
     public let loss: Double
 }
 
+/// Runs one solve at a time on a thread of its own. A solve keeps its thread busy for seconds, and Swift's shared pool has only
+/// one thread per core, so a few solves in there would bring everything else to a stop.
+private actor Bench {
+    private let queue = DispatchSerialQueue(label: "solver", qos: .userInitiated)
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    /// Nil when the task was cancelled before its turn came.
+    func run(_ solve: @Sendable () -> RoundSolution) -> RoundSolution? { Task.isCancelled ? nil : solve() }
+}
+
 /// Follows a hand street by street, keeps track of what everyone can hold, and answers what to do.
 ///
 /// Every betting round is solved once, in the background. It keeps improving while the hand goes on, and whoever asks gets
@@ -103,6 +115,7 @@ public actor Advisor {
     private let effort: Effort
     private let amount: @Sendable (Int) -> String
     private let solve: Solve
+    private let bench = Bench()
     private var rounds: [Street: Round] = [:]
     /// Callers that sleep until something in `rounds` changes.
     private var sleepers: [Int: CheckedContinuation<Void, Never>] = [:]
@@ -237,13 +250,13 @@ public actor Advisor {
             await change()
         }
         if Task.isCancelled { return nil }
-        rounds[spot.start.street]?.work?.cancel()
-        let round = Round(spot), effort = effort, solve = solve
-        rounds[spot.start.street] = round
+        let round = Round(spot), effort = effort, solve = solve, bench = bench
+        rounds.updateValue(round, forKey: spot.start.street)?.work?.cancel()
         round.users = 1
+        makeWay()
         let answers = AsyncStream<(RoundSolution, isFinal: Bool)>(bufferingPolicy: .bufferingNewest(1)) { stream in
             let task = Task.detached(priority: .userInitiated) {
-                stream.yield((solve(spot, effort) { stream.yield(($0, false)) }, true))
+                if let last = await bench.run({ solve(spot, effort) { stream.yield(($0, false)) } }) { stream.yield((last, true)) }
                 stream.finish()
             }
             stream.onTermination = { _ in task.cancel() }
@@ -263,7 +276,17 @@ public actor Advisor {
 
     private func leave(_ round: Round) {
         round.users -= 1
+        makeWay()
         wake()
+    }
+
+    /// A round that nobody needs keeps improving, but only while nobody is waiting for another one.
+    private func makeWay() {
+        guard rounds.values.contains(where: { $0.users > 0 && !$0.isFinal }) else { return }
+        for (street, round) in rounds where round.users == 0 && !round.isFinal {
+            round.work?.cancel()
+            rounds[street] = nil
+        }
     }
 
     /// Sleeps until something in `rounds` changes or the task is cancelled.
